@@ -1133,7 +1133,7 @@ class GLMDriver(BaseDriver):
     async def _wait_for_current_conversation_info(
         self,
         timeout_ms: int = 6000,
-        poll_interval_s: float = 0.2,
+        poll_interval_s: float = 0.05,
     ) -> Optional[Dict[str, str]]:
         deadline = time.time() + max(0.0, float(timeout_ms) / 1000.0)
         while True:

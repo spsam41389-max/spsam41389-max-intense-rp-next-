@@ -634,7 +634,7 @@ class AIStudioDriver(BaseDriver):
         self,
         selectors: List[str],
         timeout_ms: int = 0,
-        poll_interval_s: float = 0.15,
+        poll_interval_s: float = 0.05,
     ):
         """Return the first visible locator that matches any selector in the list.
 
@@ -676,7 +676,7 @@ class AIStudioDriver(BaseDriver):
         root,
         selectors: List[str],
         timeout_ms: int = 0,
-        poll_interval_s: float = 0.15,
+        poll_interval_s: float = 0.05,
     ):
         """Return the first visible child locator inside ``root`` that matches any selector."""
         if root is None:

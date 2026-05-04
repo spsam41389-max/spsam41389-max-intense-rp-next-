@@ -7,6 +7,7 @@ import time
 from collections import deque
 from dataclasses import dataclass
 from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from typing import List, Optional, Dict, Any, Callable, Literal, Union
@@ -38,11 +39,6 @@ _NON_RETRYABLE_PROVIDER_ERROR_RE = re.compile(
 )
 
 DEFAULT_MAX_REQUEST_QUEUE_SIZE = 128
-API_CORS_PATH_PREFIX = "/v1/"
-API_CORS_ALLOWED_METHODS = ("GET", "POST", "OPTIONS")
-API_CORS_ALLOW_METHODS_HEADER = ", ".join(API_CORS_ALLOWED_METHODS)
-API_CORS_DEFAULT_ALLOW_HEADERS = "Content-Type, Authorization"
-API_CORS_MAX_AGE_SECONDS = "600"
 QueueStateListener = Callable[[], None]
 
 
@@ -130,26 +126,6 @@ def _make_openai_error_sse_chunk(message: str) -> str:
     }
     return f"data: {json.dumps(error_chunk)}\n\n"
 
-
-def _is_api_cors_path(path: Any) -> bool:
-    normalized_path = str(path or "")
-    return normalized_path.startswith(API_CORS_PATH_PREFIX)
-
-
-def _build_api_cors_headers(raw_request: Request, *, preflight: bool = False) -> dict[str, str]:
-    headers = {"Access-Control-Allow-Origin": "*"}
-    if not preflight:
-        return headers
-
-    requested_headers = str(raw_request.headers.get("access-control-request-headers") or "").strip()
-    headers.update(
-        {
-            "Access-Control-Allow-Methods": API_CORS_ALLOW_METHODS_HEADER,
-            "Access-Control-Allow-Headers": requested_headers or API_CORS_DEFAULT_ALLOW_HEADERS,
-            "Access-Control-Max-Age": API_CORS_MAX_AGE_SECONDS,
-        }
-    )
-    return headers
 
 class Message(BaseModel):
     role: str
@@ -430,7 +406,17 @@ class API:
         remote_actions: RemoteControlActions | None = None,
     ):
         self.app = FastAPI()
-        self._install_api_cors_middleware()
+        # CORSMiddleware must be registered before routes are added so it wraps
+        # ALL responses including HTTP errors — required for Janitor AI.
+        self.app.add_middleware(
+            CORSMiddleware,
+            allow_origins=["*"],
+            allow_credentials=False,
+            allow_methods=["*"],
+            allow_headers=["*"],
+            expose_headers=["*"],
+            max_age=600,
+        )
         self.driver = driver
         self._queue_state_listeners: list[QueueStateListener] = []
         self._request_queue_listener = self._notify_queue_state_changed
@@ -474,42 +460,6 @@ class API:
             self.remote_control.register_routes(self.app)
         self.start_worker()
 
-    def _install_api_cors_middleware(self) -> None:
-        @self.app.middleware("http")
-        async def api_cors_middleware(raw_request: Request, call_next):
-            if not _is_api_cors_path(raw_request.url.path):
-                return await call_next(raw_request)
-
-            origin = raw_request.headers.get("origin")
-            if not origin:
-                return await call_next(raw_request)
-
-            is_preflight = (
-                raw_request.method.upper() == "OPTIONS"
-                and raw_request.headers.get("access-control-request-method")
-            )
-            if is_preflight:
-                requested_method = str(
-                    raw_request.headers.get("access-control-request-method") or ""
-                ).upper()
-                headers = _build_api_cors_headers(raw_request, preflight=True)
-                if requested_method not in API_CORS_ALLOWED_METHODS:
-                    return Response(
-                        "Disallowed CORS method",
-                        status_code=400,
-                        media_type="text/plain",
-                        headers=headers,
-                    )
-                return Response(
-                    "OK",
-                    status_code=200,
-                    media_type="text/plain",
-                    headers=headers,
-                )
-
-            response = await call_next(raw_request)
-            response.headers.update(_build_api_cors_headers(raw_request))
-            return response
 
     def _build_runtime_drivers_map(self) -> dict[DriverProvider, BaseDriver]:
         if isinstance(self.driver, ParallelDriversManager):
@@ -1309,34 +1259,60 @@ class API:
         chunk_transform: Callable[[dict], str | None] | None = None,
     ):
         try:
+            # Yield a comment immediately to flush HTTP status + CORS headers to the
+            # client before the browser automation even starts generating.
+            yield ": keepalive\n\n"
+
+            # How often (in 0.1 s ticks) to check for client disconnect when idle.
+            # 5 ticks × 0.1 s = check every ~0.5 s of silence, same as before but
+            # now disconnect checks are SKIPPED while chunks are actively streaming.
+            try:
+                cfg = getattr(self.driver, "config_manager", None)
+                if cfg:
+                    _POLL_TIMEOUT = max(0.01, float(cfg.get_setting("system_settings", "poll_interval")))
+                else:
+                    _POLL_TIMEOUT = 0.05
+            except Exception:
+                _POLL_TIMEOUT = 0.05
+
+            _DISCONNECT_EVERY = max(1, int(0.5 / _POLL_TIMEOUT))
+            _idle_ticks = 0
+
             while True:
-                # Check if client disconnected
-                if await raw_request.is_disconnected():
-                    Logger.warning("Client disconnected, aborting request...")
-                    abort_event.set()
-                    self._notify_queue_state_changed()
-                    removed = await self._remove_queued_request_by_abort_event(abort_event)
-                    if not removed:
-                        self._request_abort_for_abort_event(abort_event)
-                    break
-                
                 try:
-                    # Use a timeout so we can periodically check for disconnection
-                    chunk = await asyncio.wait_for(response_queue.get(), timeout=0.5)
-                    if chunk is None:
-                        yield "data: [DONE]\n\n"
-                        break
-                    if chunk_transform is not None:
-                        parsed = _parse_sse_json(chunk)
-                        if parsed is None:
-                            continue
-                        chunk = chunk_transform(parsed)
-                        if chunk is None:
-                            continue
-                    yield chunk
+                    chunk = await asyncio.wait_for(response_queue.get(), timeout=_POLL_TIMEOUT)
                 except asyncio.TimeoutError:
-                    # No chunk available, continue to check for disconnection
+                    # No chunk arrived in this window — check for disconnect periodically.
+                    _idle_ticks += 1
+                    if _idle_ticks >= _DISCONNECT_EVERY:
+                        _idle_ticks = 0
+                        if await raw_request.is_disconnected():
+                            Logger.warning("Client disconnected, aborting request...")
+                            abort_event.set()
+                            self._notify_queue_state_changed()
+                            removed = await self._remove_queued_request_by_abort_event(abort_event)
+                            if not removed:
+                                self._request_abort_for_abort_event(abort_event)
+                            break
                     continue
+
+                # Got a chunk — reset idle counter and forward it immediately.
+                _idle_ticks = 0
+
+                if chunk is None:
+                    yield "data: [DONE]\n\n"
+                    break
+
+                if chunk_transform is not None:
+                    parsed = _parse_sse_json(chunk)
+                    if parsed is None:
+                        continue
+                    chunk = chunk_transform(parsed)
+                    if chunk is None:
+                        continue
+
+                yield chunk
+
         except asyncio.CancelledError:
             Logger.warning("Stream generator cancelled, aborting...")
             abort_event.set()
@@ -1344,7 +1320,6 @@ class API:
             asyncio.create_task(self._remove_queued_request_by_abort_event(abort_event))
             self._request_abort_for_abort_event(abort_event)
         except GeneratorExit:
-            # Client disconnected abruptly
             Logger.warning("Generator exit, aborting...")
             abort_event.set()
             self._notify_queue_state_changed()
@@ -1482,7 +1457,10 @@ class API:
                     async for chunk in driver.generate_response(
                         message=driver_message,
                         model=request.model,
-                        stream=request.stream,
+                        stream=True,  # Always stream internally so the browser yields tokens immediately.
+                        # Non-streaming clients still get a full response — the API layer
+                        # accumulates the chunks server-side — but the driver no longer
+                        # blocks waiting for the complete browser response before returning.
                         temperature=request.temperature,
                         top_p=request.top_p,
                         max_tokens=request.max_tokens,

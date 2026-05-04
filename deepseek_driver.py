@@ -158,7 +158,7 @@ class DeepSeekDriver(BaseDriver):
     async def _wait_for_deepseek_shell_state(
         self,
         timeout_ms: int = 60000,
-        poll_interval_s: float = 0.25,
+        poll_interval_s: float = 0.05,
     ) -> str:
         deadline = time.time() + max(0.0, float(timeout_ms) / 1000.0)
 
@@ -479,7 +479,7 @@ class DeepSeekDriver(BaseDriver):
     async def _wait_for_current_conversation_info(
         self,
         timeout_ms: int = 6000,
-        poll_interval_s: float = 0.2,
+        poll_interval_s: float = 0.05,
     ) -> Optional[Dict[str, str]]:
         deadline = time.time() + max(0.0, float(timeout_ms) / 1000.0)
         while True:
@@ -626,7 +626,7 @@ class DeepSeekDriver(BaseDriver):
 
         try:
             await self._click_new_chat()
-            await asyncio.sleep(0.5)
+            await asyncio.sleep(0.1)
         except Exception as e:
             Logger.warning(
                 f"DeepSeek: auto-delete skipped because a replacement chat could not be prepared: {e}"
@@ -696,7 +696,7 @@ class DeepSeekDriver(BaseDriver):
         try:
             await self.set_deepthink_state(bool(multi_slot_state.get("deepthink_enabled")))
             await self.set_search_state(bool(multi_slot_state.get("search_enabled")))
-            await asyncio.sleep(0.25)
+            await asyncio.sleep(0.1)
         except Exception:
             pass
 
@@ -1023,7 +1023,7 @@ class DeepSeekDriver(BaseDriver):
                 Logger.info("Preparing new chat session...")
                 await self._click_new_chat()
                 # Small wait for the UI to update
-                await asyncio.sleep(0.5)
+                await asyncio.sleep(0.1)
 
                 # Apply settings before sending
                 await self.set_model_type_state(effective_model_type)
@@ -1031,7 +1031,7 @@ class DeepSeekDriver(BaseDriver):
                 await self.set_search_state(enable_search)
                 
                 # Small delay for the toggles to take effect
-                await asyncio.sleep(0.5)
+                await asyncio.sleep(0.1)
                 
                 # Check if we should send as text file
                 if send_as_text_file:
@@ -1818,7 +1818,7 @@ class DeepSeekDriver(BaseDriver):
                     is_disabled = await send_button.get_attribute("aria-disabled") == "true"
                     if not is_disabled:
                         break
-                    await asyncio.sleep(0.5)
+                    await asyncio.sleep(0.1)
             
             is_disabled = await send_button.get_attribute("aria-disabled") == "true"
             if not is_disabled:
@@ -1926,6 +1926,6 @@ class DeepSeekDriver(BaseDriver):
             
             # Wait a bit for the upload to be processed by the UI
             # You might need to wait for a specific indicator that the file is ready
-            await asyncio.sleep(1.0) 
+            await asyncio.sleep(0.2) 
         else:
             Logger.warning("File input not found.")

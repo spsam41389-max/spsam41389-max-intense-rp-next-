@@ -541,7 +541,7 @@ class MoonshotDriver(BaseDriver):
         target_page,
         selectors: List[str],
         timeout_ms: int = 0,
-        poll_interval_s: float = 0.15,
+        poll_interval_s: float = 0.05,
     ):
         if not target_page:
             return None
@@ -1245,7 +1245,7 @@ class MoonshotDriver(BaseDriver):
     async def _wait_for_current_conversation_info(
         self,
         timeout_ms: int = 6000,
-        poll_interval_s: float = 0.2,
+        poll_interval_s: float = 0.05,
     ) -> Optional[Dict[str, str]]:
         deadline = time.time() + max(0.0, float(timeout_ms) / 1000.0)
         while True:
@@ -2285,7 +2285,7 @@ class MoonshotDriver(BaseDriver):
         locator,
         minimum_count: int = 1,
         timeout_ms: int = 8000,
-        poll_interval_s: float = 0.1,
+        poll_interval_s: float = 0.05,
     ) -> bool:
         deadline = time.time() + max(0.0, float(timeout_ms) / 1000.0)
         while True:
@@ -2303,7 +2303,7 @@ class MoonshotDriver(BaseDriver):
         self,
         selectors: List[str],
         timeout_ms: int = 8000,
-        poll_interval_s: float = 0.15,
+        poll_interval_s: float = 0.05,
     ):
         if not self.page:
             return None
@@ -2327,7 +2327,7 @@ class MoonshotDriver(BaseDriver):
         self,
         selectors: List[str],
         timeout_ms: int = 0,
-        poll_interval_s: float = 0.15,
+        poll_interval_s: float = 0.05,
     ):
         if not self.page:
             return None
@@ -2358,7 +2358,7 @@ class MoonshotDriver(BaseDriver):
         selectors: List[str],
         visible_index: int,
         timeout_ms: int = 0,
-        poll_interval_s: float = 0.15,
+        poll_interval_s: float = 0.05,
     ):
         if not self.page:
             return None

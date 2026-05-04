@@ -54,6 +54,7 @@ class SettingType(Enum):
     INPUT_PAIR = "input_pair"
     INPUT_LIST = "input_list"
     REDIRECT = "redirect"
+    FLOAT = "float"
 
 @dataclass
 class AlternativeAction:
@@ -1554,6 +1555,15 @@ SCHEMA = [
                 validator=validate_directory_path,
                 docs_path=DOCS_SYSTEM,
                 docs_anchor="migrating-config-storage",
+            ),
+            SettingField(
+                key="poll_interval",
+                label="API Polling Interval (s)",
+                type=SettingType.FLOAT,
+                default=0.05,
+                tooltip="How often to poll for new chunks when generating responses. Lower values reduce latency but increase CPU usage.",
+                validator=validate_float_range(0.01, 1.0, label="Polling interval"),
+                docs_path=DOCS_SYSTEM,
             ),
             SettingField(
                 key="ui_divider",

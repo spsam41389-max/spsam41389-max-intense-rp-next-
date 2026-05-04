@@ -1324,7 +1324,7 @@ class BaseDriver(ABC):
             except Exception as e:
                 Logger.debug(f"Error in monitoring loop: {e}")
 
-            await asyncio.sleep(2.0)
+            await asyncio.sleep(1.0)
 
     async def _handle_crash(self) -> None:
         """
