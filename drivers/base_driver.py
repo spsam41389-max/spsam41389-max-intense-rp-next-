@@ -18,6 +18,87 @@ from utils.diagnostics import capture_prompt_snapshot
 from utils.logger import Logger
 
 
+class PlaywrightSubprocessProxy:
+    def __init__(self, parent_driver, object_type: str):
+        self._parent = parent_driver
+        self._object_type = object_type
+        self._is_closed = False
+        self._is_connected = True
+
+    @property
+    def pages(self):
+        if self._object_type == "context":
+            return [self._parent.page]
+        return []
+
+    def is_closed(self) -> bool:
+        return self._is_closed
+
+    def is_connected(self) -> bool:
+        return self._is_connected
+
+    async def close(self):
+        self._is_closed = True
+        self._is_connected = False
+        return await self._parent._execute_worker_action(
+            action="call_method",
+            args={
+                "object": self._object_type,
+                "method": "close",
+                "args": [],
+                "kwargs": {}
+            }
+        )
+
+    def locator(self, selector: str, **kwargs):
+        return LocatorProxy(self._parent, selector)
+
+    def __getattr__(self, name):
+        async def _proxy_method(*args, **kwargs):
+            return await self._parent._execute_worker_action(
+                action="call_method",
+                args={
+                    "object": self._object_type,
+                    "method": name,
+                    "args": args,
+                    "kwargs": kwargs
+                }
+            )
+        return _proxy_method
+
+class LocatorProxy:
+    def __init__(self, parent_driver, selector: str, nth: int = None, last: bool = False):
+        self._parent = parent_driver
+        self._selector = selector
+        self._nth = nth
+        self._last = last
+
+    def nth(self, idx: int):
+        return LocatorProxy(self._parent, self._selector, nth=idx, last=self._last)
+
+    @property
+    def last(self):
+        return LocatorProxy(self._parent, self._selector, nth=self._nth, last=True)
+
+    @property
+    def first(self):
+        return LocatorProxy(self._parent, self._selector, nth=0, last=self._last)
+
+    def __getattr__(self, name):
+        async def _locator_method(*args, **kwargs):
+            return await self._parent._execute_worker_action(
+                action="locator_action",
+                args={
+                    "selector": self._selector,
+                    "nth": self._nth,
+                    "last": self._last,
+                    "method": name,
+                    "args": args,
+                    "kwargs": kwargs
+                }
+            )
+        return _locator_method
+
 class BaseDriver(ABC):
     _browser_install_verified: bool = False
     _browser_install_lock: asyncio.Lock | None = None
@@ -41,6 +122,7 @@ class BaseDriver(ABC):
         self.is_running = False
         self.on_crash_callback = None
         self.monitoring_active = False
+        self.generation_active = False
         self._monitor_task: Optional[asyncio.Task] = None
         self.notify_user_callback: Optional[Callable[[str, str, str], None]] = None
         self.request_user_text_callback: Optional[Callable[..., Any]] = None
@@ -49,6 +131,13 @@ class BaseDriver(ABC):
         self.current_abort_event: asyncio.Event | None = None
         self.abort_requested = False
         self._send_control_signature: str | None = None
+
+        # Subprocess Isolation parameters (Phase 3)
+        self._subprocess_mode = False
+        self._worker_process = None
+        self._worker_reader_task = None
+        self._worker_req_id = 0
+        self._worker_pending_futures = {}
 
         # Optional provider UI language detection (providers may opt in)
         self.last_document_lang: Optional[str] = None
@@ -1074,53 +1163,101 @@ class BaseDriver(ABC):
             status_callback("Launching Browser...")
 
         try:
-            self.playwright = await async_playwright().start()
+            from utils.browser_manager import SharedBrowserManager
+            import os
+
             persistent_sessions = bool(
                 self.config_manager.get_setting("system_settings", "persistent_sessions")
             )
-            browser_context_options = self._get_browser_context_options()
+            
+            enable_isolation = True
+            try:
+                enable_isolation = bool(self.config_manager.get_setting("application_settings", "subprocess_isolation"))
+            except Exception:
+                pass
+                
+            self._subprocess_mode = enable_isolation
 
-            if browser_context_options.get("locale"):
-                Logger.info(
-                    f"Provider browser locale override enabled: {browser_context_options['locale']}"
-                )
-            if browser_context_options.get("timezone_id"):
-                Logger.info(
-                    "Provider browser timezone override enabled: "
-                    f"{browser_context_options['timezone_id']}"
-                )
+            if self._subprocess_mode:
+                launch_args = {
+                    "headless": False,
+                    "args": [
+                        "--disable-blink-features=AutomationControlled",
+                        "--no-sandbox",
+                        "--disable-dev-shm-usage",
+                        "--disable-background-timer-throttling",
+                        "--disable-backgrounding-occluded-windows",
+                        "--disable-renderer-backgrounding",
+                        "--disable-background-media-suspend",
+                        "--disable-ipc-flooding-protection",
+                        "--disable-gpu",
+                        "--disable-software-rasterizer",
+                        "--disable-extensions",
+                        "--disable-component-extensions-with-background-pages",
+                        "--disable-default-apps",
+                        "--disable-hang-monitor",
+                        "--disable-prompt-on-repost",
+                        "--disable-sync",
+                        "--metrics-recording-only",
+                        "--no-first-run",
+                        "--disable-breakpad",
+                        "--disable-features=TranslateUI",
+                        "--disable-features=IsolateOrigins",
+                        "--js-flags=--max-old-space-size=512",
+                    ]
+                }
+                if persistent_sessions:
+                    user_data_dir = self._get_persistent_profile_dir()
+                    os.makedirs(user_data_dir, exist_ok=True)
+                    self._storage_state_file = os.path.join(user_data_dir, "storage_state.json")
+                else:
+                    self._storage_state_file = None
+                    
+                await self._start_browser_subprocess(launch_args)
+            else:
+                self.browser = await SharedBrowserManager.get_browser()
+                browser_context_options = self._get_browser_context_options()
 
-            if persistent_sessions:
-                user_data_dir = self._get_persistent_profile_dir()
-                Logger.info("Launching Chromium (Persistent Sessions enabled)...")
-                Logger.debug(f"Persistent profile dir: {user_data_dir}")
+                if browser_context_options.get("locale"):
+                    Logger.info(
+                        f"Provider browser locale override enabled: {browser_context_options['locale']}"
+                    )
+                if browser_context_options.get("timezone_id"):
+                    Logger.info(
+                        "Provider browser timezone override enabled: "
+                        f"{browser_context_options['timezone_id']}"
+                    )
+
+                if persistent_sessions:
+                    user_data_dir = self._get_persistent_profile_dir()
+                    os.makedirs(user_data_dir, exist_ok=True)
+                    state_file = os.path.join(user_data_dir, "storage_state.json")
+                    storage_state = state_file if os.path.exists(state_file) else None
+                    self._storage_state_file = state_file
+                    
+                    Logger.info("Launching isolated Tab (Persistent Sessions enabled)...")
+                    Logger.debug(f"Persistent state file: {state_file}")
+
+                    try:
+                        self.context = await self.browser.new_context(
+                            storage_state=storage_state,
+                            **browser_context_options
+                        )
+                    except Exception as e:
+                        Logger.error(f"Failed to launch persistent tab context: {e}")
+                        Logger.warning("Falling back to non-persistent tab session...")
+                        self._storage_state_file = None
+                        self.context = await self.browser.new_context(**browser_context_options)
+                else:
+                    Logger.info("Launching isolated Tab...")
+                    self._storage_state_file = None
+                    self.context = await self.browser.new_context(**browser_context_options)
 
                 try:
-                    import os
-
-                    os.makedirs(user_data_dir, exist_ok=True)
-                    self.context = await self.playwright.chromium.launch_persistent_context(
-                        user_data_dir,
-                        headless=False,
-                        **browser_context_options,
-                    )
-                    context_browser = getattr(self.context, "browser", None)
-                    self.browser = context_browser() if callable(context_browser) else context_browser
-                except Exception as e:
-                    Logger.error(f"Failed to launch persistent context: {e}")
-                    Logger.warning("Falling back to non-persistent session...")
-                    self.browser = await self.playwright.chromium.launch(headless=False)
-                    self.context = await self.browser.new_context(**browser_context_options)
-            else:
-                Logger.info("Launching Chromium...")
-                self.browser = await self.playwright.chromium.launch(headless=False)
-                self.context = await self.browser.new_context(**browser_context_options)
-
-            try:
-                pages = getattr(self.context, "pages", [])
-                self.page = pages[0] if pages else await self.context.new_page()
-            except Exception:
-                self.page = await self.context.new_page()
+                    pages = getattr(self.context, "pages", [])
+                    self.page = pages[0] if pages else await self.context.new_page()
+                except Exception:
+                    self.page = await self.context.new_page()
 
             await self.before_initial_navigation()
 
@@ -1225,7 +1362,7 @@ class BaseDriver(ABC):
             self._send_control_signature = signature
         return signature
 
-    async def close(self) -> None:
+    async def close(self, *, preserve_http_client: bool = False) -> None:
         """
         Closes the browser and playwright.
         """
@@ -1244,6 +1381,17 @@ class BaseDriver(ABC):
             await self.cleanup_background_tasks()
         except Exception as e:
             Logger.debug(f"Error while cleaning up provider background tasks: {e}")
+            
+        if not preserve_http_client:
+            try:
+                if getattr(self, "_http_client", None) and not self._http_client.is_closed:
+                    await self._http_client.aclose()
+            except Exception as e:
+                Logger.debug(f"Error while closing HTTP client: {e}")
+            finally:
+                self._http_client = None
+        else:
+            Logger.debug("HTTP client pool preserved for browser hot-restart.")
 
         async def _await_with_timeout(coro, timeout_s: float, label: str) -> None:
             try:
@@ -1271,21 +1419,49 @@ class BaseDriver(ABC):
                 task.cancel()
                 raise
 
-        if self.context:
+        if getattr(self, "_subprocess_mode", False):
+            if getattr(self, "_storage_state_file", None) and self.context:
+                try:
+                    await self._execute_worker_action("save_state", {"path": self._storage_state_file})
+                except Exception as e:
+                    Logger.debug(f"Error saving storage state in worker: {e}")
+
             try:
-                await _await_with_timeout(self.context.close(), 10.0, "closing browser context")
-            except Exception as e:
-                Logger.debug(f"Error closing browser context: {e}")
-        if self.browser:
+                if self._worker_process and self._worker_process.returncode is None:
+                    await self._execute_worker_action("close", {})
+            except Exception:
+                pass
+
             try:
-                await _await_with_timeout(self.browser.close(), 10.0, "closing browser")
-            except Exception as e:
-                Logger.debug(f"Error closing browser: {e}")
-        if self.playwright:
-            try:
-                await _await_with_timeout(self.playwright.stop(), 10.0, "stopping Playwright")
-            except Exception as e:
-                Logger.debug(f"Error stopping Playwright: {e}")
+                if self._worker_process and self._worker_process.returncode is None:
+                    self._worker_process.terminate()
+                    await self._worker_process.wait()
+            except Exception:
+                pass
+
+            reader_task = getattr(self, "_worker_reader_task", None)
+            if reader_task:
+                reader_task.cancel()
+
+            stderr_task = getattr(self, "_worker_stderr_task", None)
+            if stderr_task:
+                stderr_task.cancel()
+
+            self._worker_process = None
+            self._worker_reader_task = None
+            self._worker_stderr_task = None
+        else:
+            if getattr(self, "_storage_state_file", None) and self.context:
+                try:
+                    await _await_with_timeout(self.context.storage_state(path=self._storage_state_file), 5.0, "saving storage state")
+                except Exception as e:
+                    Logger.debug(f"Error saving storage state: {e}")
+
+            if self.context:
+                try:
+                    await _await_with_timeout(self.context.close(), 10.0, "closing browser context")
+                except Exception as e:
+                    Logger.debug(f"Error closing browser context: {e}")
 
         self.page = None
         self.context = None
@@ -1296,35 +1472,246 @@ class BaseDriver(ABC):
         self.is_running = False
         Logger.info(f"{self.provider_label} Driver closed.")
 
+    async def _setup_routing_dispatcher(self, route_glob: str, handler_name: str = "_current_route_handler") -> None:
+        """
+        Registers a permanent route handler dispatcher for route_glob on self.page / self.context if not already registered.
+        """
+        registered_on = getattr(self, f"_routing_dispatcher_registered_on_{route_glob}", None)
+        route_owner = self.context or self.page
+        if route_owner and registered_on is not route_owner:
+            async def _dispatch_route(route):
+                handler = getattr(self, handler_name, None)
+                if handler:
+                    await handler(route)
+                else:
+                    await route.continue_()
+            
+            await route_owner.route(route_glob, _dispatch_route)
+            setattr(self, f"_routing_dispatcher_registered_on_{route_glob}", route_owner)
+
+    async def _reset_http_client(self) -> None:
+        """
+        Closes and discards the persistent HTTP client to recover from connection/pool corruption.
+        """
+        client = getattr(self, "_http_client", None)
+        if client:
+            try:
+                if not client.is_closed:
+                    await client.aclose()
+            except Exception as e:
+                Logger.debug(f"Error while resetting HTTP client: {e}")
+            finally:
+                self._http_client = None
+    async def _start_browser_subprocess(self, launch_args: dict) -> None:
+        """
+        Launches the browser worker subprocess and establishes communication pipes.
+        """
+        import sys
+        import os
+        
+        Logger.info(f"Spawning isolated browser worker subprocess for {self.provider_label}...")
+        
+        worker_path = os.path.join("drivers", "browser_worker.py")
+        
+        self._worker_process = await asyncio.create_subprocess_exec(
+            sys.executable,
+            worker_path,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE
+        )
+        
+        self._worker_req_id = 0
+        self._worker_pending_futures = {}
+        self._worker_reader_task = asyncio.create_task(self._worker_stdout_loop())
+        self._worker_stderr_task = asyncio.create_task(self._worker_stderr_loop())
+        
+        storage_state = None
+        if getattr(self, "_storage_state_file", None) and os.path.exists(self._storage_state_file):
+            storage_state = self._storage_state_file
+            
+        await self._execute_worker_action(
+            action="launch",
+            args={
+                "headless": launch_args.get("headless", False),
+                "args": launch_args.get("args", []),
+                "storage_state": storage_state,
+                "context_options": self._get_browser_context_options()
+            }
+        )
+        
+        self.page = PlaywrightSubprocessProxy(self, "page")
+        self.context = PlaywrightSubprocessProxy(self, "context")
+        self.browser = PlaywrightSubprocessProxy(self, "browser")
+
+    async def _worker_stdout_loop(self) -> None:
+        """
+        Background reader loop that processes responses from the worker subprocess.
+        """
+        try:
+            while self._worker_process and self._worker_process.stdout:
+                line_bytes = await self._worker_process.stdout.readline()
+                if not line_bytes:
+                    break
+                line = line_bytes.decode("utf-8").strip()
+                if not line:
+                    continue
+                    
+                try:
+                    resp = json.loads(line)
+                    req_id = resp.get("id")
+                    status = resp.get("status")
+                    
+                    future = self._worker_pending_futures.pop(req_id, None)
+                    if future and not future.done():
+                        if status == "success":
+                            future.set_result(resp.get("result"))
+                        else:
+                            future.set_exception(RuntimeError(resp.get("message", "Unknown worker error")))
+                except Exception as e:
+                    Logger.extra_debug(f"Error parsing worker response line: {e}")
+        except asyncio.CancelledError:
+            pass
+        except Exception as e:
+            Logger.error(f"Error in worker stdout reader: {e}")
+        finally:
+            if getattr(self, "is_running", False) and getattr(self, "_subprocess_mode", False):
+                Logger.error(f"Browser worker subprocess for {self.provider_label} exited unexpectedly!")
+                asyncio.create_task(self._handle_worker_crash())
+
+    async def _worker_stderr_loop(self) -> None:
+        """
+        Background reader loop that processes stderr from the worker subprocess to prevent pipe clogging.
+        """
+        try:
+            while self._worker_process and self._worker_process.stderr:
+                line_bytes = await self._worker_process.stderr.readline()
+                if not line_bytes:
+                    break
+                line = line_bytes.decode("utf-8").strip()
+                if line:
+                    Logger.debug(f"[BrowserWorker STDERR] {line}")
+        except asyncio.CancelledError:
+            pass
+        except Exception as e:
+            Logger.debug(f"Error in worker stderr reader: {e}")
+
+    async def _execute_worker_action(self, action: str, args: dict, timeout: float | None = None) -> Any:
+        """
+        Sends an action to the worker subprocess and awaits the response.
+        """
+        if not self._worker_process or self._worker_process.returncode is not None:
+            raise RuntimeError("Browser worker subprocess is not running.")
+            
+        self._worker_req_id += 1
+        req_id = self._worker_req_id
+        
+        future = asyncio.get_event_loop().create_future()
+        self._worker_pending_futures[req_id] = future
+        
+        req = {"id": req_id, "action": action, "args": args}
+        payload = json.dumps(req) + "\n"
+        
+        try:
+            self._worker_process.stdin.write(payload.encode("utf-8"))
+            await self._worker_process.stdin.drain()
+        except Exception as e:
+            self._worker_pending_futures.pop(req_id, None)
+            raise RuntimeError(f"Failed to write to worker subprocess: {e}")
+            
+        if timeout is not None:
+            try:
+                return await asyncio.wait_for(future, timeout=timeout)
+            except asyncio.TimeoutError:
+                self._worker_pending_futures.pop(req_id, None)
+                raise
+                
+        return await future
+
+    async def _handle_worker_crash(self) -> None:
+        """
+        Handles worker subprocess crash by triggering the standard driver crash handler.
+        """
+        self.is_running = False
+        await self._handle_crash()
+
     async def _monitor_browser_loop(self) -> None:
         """
         Periodically checks if the browser is still open.
         """
         Logger.debug("Starting browser monitoring loop...")
+        consecutive_failures = 0
+
         while self.monitoring_active:
             try:
-                browser = getattr(self, "browser", None)
-                if not browser or not browser.is_connected():
-                    Logger.warning("Browser disconnected!")
-                    await self._handle_crash()
-                    break
+                is_generating = getattr(self, "generation_active", False)
+                max_failures = 15 if is_generating else 3
 
-                page = getattr(self, "page", None)
-                if not page or page.is_closed():
-                    Logger.warning("Page closed!")
-                    await self._handle_crash()
-                    break
+                if getattr(self, "_subprocess_mode", False):
+                    # In subprocess mode, ping the worker to ensure it and the browser are responsive
+                    if self._worker_process and self._worker_process.returncode is None:
+                        try:
+                            # 5 second timeout on the IPC call
+                            pong_res = await self._execute_worker_action("ping", {}, timeout=5.0)
+                            if isinstance(pong_res, dict) and pong_res.get("result") == "pong":
+                                info = pong_res.get("info", {})
+                                if info.get("browser_connected", False) and not info.get("page_closed", True):
+                                    if info.get("responsive", False):
+                                        consecutive_failures = 0
+                                    else:
+                                        consecutive_failures += 1
+                                        Logger.warning(f"Browser subprocess ping failed: Playwright unresponsve ({consecutive_failures}/{max_failures})")
+                                else:
+                                    consecutive_failures += 1
+                                    Logger.warning(f"Browser subprocess ping failed: Browser/Page closed ({consecutive_failures}/{max_failures})")
+                            else:
+                                consecutive_failures += 1
+                                Logger.warning(f"Browser subprocess ping invalid response ({consecutive_failures}/{max_failures})")
+                        except asyncio.TimeoutError:
+                            consecutive_failures += 1
+                            Logger.warning(f"Browser subprocess ping timed out ({consecutive_failures}/{max_failures})")
+                        except Exception as e:
+                            consecutive_failures += 1
+                            Logger.warning(f"Browser subprocess ping failed ({consecutive_failures}/{max_failures}): {e}")
+                            
+                        if consecutive_failures >= max_failures:
+                            await self._handle_crash()
+                            break
+                    else:
+                        consecutive_failures += 1
+                        Logger.warning(f"Browser subprocess health check failed (process dead) ({consecutive_failures}/{max_failures})")
+                        if consecutive_failures >= max_failures:
+                            await self._handle_crash()
+                            break
+                else:
+                    browser = getattr(self, "browser", None)
+                    browser_ok = browser and browser.is_connected()
 
-                context = getattr(self, "context", None)
-                if not context or len(context.pages) == 0:
-                    Logger.warning("Context has no pages or is closed!")
-                    await self._handle_crash()
-                    break
+                    page = getattr(self, "page", None)
+                    page_ok = page and not page.is_closed()
+
+                    context = getattr(self, "context", None)
+                    context_ok = context and len(context.pages) > 0
+
+                    if browser_ok and page_ok and context_ok:
+                        consecutive_failures = 0
+                    else:
+                        consecutive_failures += 1
+                        Logger.warning(f"Browser health check failed ({consecutive_failures}/{max_failures})")
+                        if consecutive_failures >= max_failures:
+                            await self._handle_crash()
+                            break
 
             except Exception as e:
                 Logger.debug(f"Error in monitoring loop: {e}")
+                is_generating = getattr(self, "generation_active", False)
+                max_failures = 15 if is_generating else 3
+                consecutive_failures += 1
+                if consecutive_failures >= max_failures:
+                    await self._handle_crash()
+                    break
 
-            await asyncio.sleep(1.0)
+            await asyncio.sleep(2.0)
 
     async def _handle_crash(self) -> None:
         """
@@ -1336,6 +1723,14 @@ class BaseDriver(ABC):
         Logger.warning("Browser crash detected!")
         self.is_running = False
         self.monitoring_active = False
+        
+        # Abort any pending worker futures to unblock the API
+        if getattr(self, "_subprocess_mode", False):
+            futures = getattr(self, "_worker_pending_futures", {})
+            for req_id, future in list(futures.items()):
+                if not future.done():
+                    future.set_exception(RuntimeError("Browser crashed or became unresponsive."))
+            futures.clear()
 
         if self._notify_on_driver_crash_enabled():
             self.notify_user(
@@ -1366,6 +1761,17 @@ class BaseDriver(ABC):
 
     async def paste_text(self, text: str) -> None:
         await self.enter_message(text)
+
+    async def upload_vision_attachments(self, attachments: Optional[List[Any]]) -> int:
+        """Upload OpenAI vision image payloads through the provider file UI."""
+        if not attachments:
+            return 0
+
+        uploaded = 0
+        for attachment in attachments:
+            await self.upload_file(attachment)
+            uploaded += 1
+        return uploaded
 
     @abstractmethod
     async def set_sidebar_status(self, open: bool) -> None:
@@ -1405,5 +1811,6 @@ class BaseDriver(ABC):
         top_p: float | None = None,
         max_tokens: int | None = None,
         abort_event: asyncio.Event | None = None,
+        vision_attachments: Optional[List[Any]] = None,
     ):
         raise NotImplementedError

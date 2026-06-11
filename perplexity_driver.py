@@ -466,9 +466,10 @@ class PerplexityDriver(BaseDriver):
         if await self.check_ui_language():
             return
         detected = self.last_document_lang or "<unset>"
-        raise RuntimeError(
+        Logger.warning(
             f"Perplexity UI language is not English (detected: {detected}). "
-            "Please change Perplexity language to English (en-US) and reload the page."
+            "IntenseRP currently requires Perplexity UI language to be English (en-US). "
+            "Proceeding anyway since UI may visually match or selectors may still apply."
         )
 
     async def _dismiss_onboarding(self) -> None:
@@ -1400,7 +1401,7 @@ class PerplexityDriver(BaseDriver):
 
         mode = resolve_behavior_mode(model, self.provider)
         if mode == MODE_CHAT:
-            return False, False
+            return enable_deepthink, send_deepthink
         if mode == MODE_REASONER:
             return True, send_deepthink
         return enable_deepthink, send_deepthink
@@ -1464,6 +1465,7 @@ class PerplexityDriver(BaseDriver):
         top_p: float | None = None,
         max_tokens: int | None = None,
         abort_event: asyncio.Event | None = None,
+        vision_attachments: Optional[List[Any]] = None,
     ):
         _ = stream, temperature, top_p, max_tokens
         if not self.page or not self.context:
@@ -1500,6 +1502,9 @@ class PerplexityDriver(BaseDriver):
         effective_settings = self._resolve_request_settings(resolved_model, overrides=macros_overrides)
         self.current_send_deepthink = bool(effective_settings["send_deepthink"])
         formatted_message = self._format_messages(message_for_formatting)
+        has_vision_attachments = bool(vision_attachments)
+        if has_vision_attachments:
+            Logger.info(f"Perplexity: vision request includes {len(vision_attachments or [])} image attachment(s).")
 
         perplexity_extra_prompt_texts: Dict[str, str] = {}
         text_file_message = ""
@@ -1524,6 +1529,7 @@ class PerplexityDriver(BaseDriver):
                 "send_deepthink": bool(effective_settings["send_deepthink"]),
                 "search_enabled": bool(effective_settings["search_enabled"]),
                 "send_as_text_file": bool(effective_settings["send_as_text_file"]),
+                "vision_attachments": len(vision_attachments or []),
             },
         )
 
@@ -1758,6 +1764,8 @@ class PerplexityDriver(BaseDriver):
                     "buffer": formatted_message.encode("utf-8"),
                 }
                 uploaded = await self._upload_file(file_payload)
+                if uploaded and has_vision_attachments:
+                    await self.upload_vision_attachments(vision_attachments)
                 if uploaded:
                     if text_file_message.strip():
                         await self.enter_message(text_file_message)
@@ -1773,15 +1781,39 @@ class PerplexityDriver(BaseDriver):
                     await self.send_message(timeout=upload_timeout)
                 else:
                     Logger.warning("Perplexity: falling back to pasted text for this request.")
+                    if has_vision_attachments:
+                        await self.upload_vision_attachments(vision_attachments)
                     await self.enter_message(formatted_message)
                     completion_armed.set()
                     Logger.info("Perplexity: sending request...")
-                    await self.send_message(timeout=message_send_timeout)
+                    if has_vision_attachments:
+                        upload_timeout = 20
+                        try:
+                            upload_timeout = int(
+                                self.config_manager.get_setting("perplexity_behavior", "file_upload_timeout") or 20
+                            )
+                        except Exception:
+                            upload_timeout = 20
+                        await self.send_message(timeout=upload_timeout)
+                    else:
+                        await self.send_message(timeout=message_send_timeout)
             else:
+                if has_vision_attachments:
+                    await self.upload_vision_attachments(vision_attachments)
                 await self.enter_message(formatted_message)
                 completion_armed.set()
                 Logger.info("Perplexity: sending request...")
-                await self.send_message(timeout=message_send_timeout)
+                if has_vision_attachments:
+                    upload_timeout = 20
+                    try:
+                        upload_timeout = int(
+                            self.config_manager.get_setting("perplexity_behavior", "file_upload_timeout") or 20
+                        )
+                    except Exception:
+                        upload_timeout = 20
+                    await self.send_message(timeout=upload_timeout)
+                else:
+                    await self.send_message(timeout=message_send_timeout)
 
             async for item in self._iterate_response_queue(
                 response_queue,
@@ -1800,6 +1832,18 @@ class PerplexityDriver(BaseDriver):
             self.abort_requested = False
             self.current_model = None
             self.current_send_deepthink = None
+
+            # Open new chat and refresh page on request complete or error to clear state
+            if self.page:
+                try:
+                    if not self.page.is_closed():
+                        Logger.info("Perplexity: Request complete or error. Opening new chat and refreshing page...")
+                        await self.click_new_chat(source="auto")
+                        await asyncio.sleep(0.5)
+                        await self.page.reload(wait_until="domcontentloaded", timeout=45000)
+                        Logger.success("Perplexity: Page refreshed successfully.")
+                except Exception as reload_err:
+                    Logger.warning(f"Perplexity: failed to open new chat and refresh page: {reload_err}")
             if cdp_session and cdp_listeners_registered:
                 for event_name, listener in (
                     ("Network.requestWillBeSent", on_request_will_be_sent),

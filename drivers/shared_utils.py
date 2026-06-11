@@ -7,14 +7,23 @@ import re
 from typing import Any, Dict, List, Optional, Union
 
 from utils.logger import Logger
+from utils.rp_features import (
+    apply_context_budget,
+    get_macro_instruction_blocks,
+)
 
 
 COMMON_REQUEST_MACRO_ACTIONS: Dict[str, tuple[str, Any]] = {
     # Thinking
     "think": ("deepthink_enabled", True),
+    "deepthink": ("deepthink_enabled", True),
+    "enable_think": ("deepthink_enabled", True),
+    "enable think": ("deepthink_enabled", True),
+    "thinking": ("deepthink_enabled", True),
     "r1": ("deepthink_enabled", True),
     "nothink": ("deepthink_enabled", False),
     "no_think": ("deepthink_enabled", False),
+    "no think": ("deepthink_enabled", False),
     "r0": ("deepthink_enabled", False),
     # Search
     "search": ("search_enabled", True),
@@ -26,6 +35,21 @@ COMMON_REQUEST_MACRO_ACTIONS: Dict[str, tuple[str, Any]] = {
     "sendfile": ("send_as_text_file", True),
     "nofile": ("send_as_text_file", False),
     "no_file": ("send_as_text_file", False),
+    # RP Realism macros
+    "realistic": ("realism_mode", True),
+    "realism": ("realism_mode", True),
+    "norealistic": ("realism_mode", False),
+    "no_realistic": ("realism_mode", False),
+    # RP Logical reasoning macros
+    "logical": ("logical_mode", True),
+    "logic": ("logical_mode", True),
+    "nological": ("logical_mode", False),
+    "no_logical": ("logical_mode", False),
+    # RP Verbose/brief macros
+    "verbose": ("verbose_mode", True),
+    "detailed": ("verbose_mode", True),
+    "brief": ("verbose_mode", False),
+    "concise": ("verbose_mode", False),
 }
 
 _CLEAN_REGEN_STATE_KEYS = (
@@ -402,13 +426,23 @@ def write_clean_regeneration_state(
     )
 
 
-def format_messages(config_manager: Any, messages: Union[str, List[Any]]) -> str:
+def format_messages(
+    config_manager: Any,
+    messages: Union[str, List[Any]],
+    *,
+    macro_overrides: Optional[Dict[str, Any]] = None,
+    reasoning_context: str = "",
+    character_state_context: str = "",
+) -> str:
     """Render messages through the configurable formatting pipeline.
 
     Args:
         config_manager: Configuration source for formatting flags, templates, and
             injection settings.
         messages: Either a raw prompt string or a chat transcript.
+        macro_overrides: Optional RP macro overrides (realism_mode, logical_mode, etc.).
+        reasoning_context: Optional reasoning context block from previous thinking output.
+        character_state_context: Optional character state block for context injection.
 
     Returns:
         The formatted prompt text that should be sent to the provider UI.
@@ -425,7 +459,30 @@ def format_messages(config_manager: Any, messages: Union[str, List[Any]]) -> str
             return "\n".join(formatted_parts)
         return messages
 
-    user_name, char_name = _resolve_display_names(config_manager, messages)
+    # --- Feature 4: Context Budget (summarize/truncate old messages) ---
+    effective_messages = messages
+    if isinstance(messages, list):
+        try:
+            budget_mode = str(
+                config_manager.get_setting("formatting", "context_budget_mode") or "Off"
+            ).strip()
+            recent_count = int(
+                config_manager.get_setting("formatting", "recent_message_count") or 10
+            )
+        except Exception:
+            budget_mode = "Off"
+            recent_count = 10
+
+        mode_map = {
+            "Summarize Old": "summarize_old",
+            "Truncate Old": "truncate_old",
+        }
+        internal_mode = mode_map.get(budget_mode, "off")
+        effective_messages = apply_context_budget(
+            messages, mode=internal_mode, recent_count=recent_count
+        )
+
+    user_name, char_name = _resolve_display_names(config_manager, effective_messages)
 
     template = config_manager.get_setting("formatting", "formatting_template") or ""
     divider = config_manager.get_setting("formatting", "formatting_divider") or ""
@@ -433,9 +490,9 @@ def format_messages(config_manager: Any, messages: Union[str, List[Any]]) -> str
     divider = str(divider).replace("\\n", "\n")
 
     formatted_parts = []
-    if isinstance(messages, list):
+    if isinstance(effective_messages, list):
         use_msg_objects = bool(config_manager.get_setting("formatting", "enable_msg_objects"))
-        for msg in messages:
+        for msg in effective_messages:
             role_raw = _get_message_field(msg, "role", "")
             content = _get_message_field(msg, "content", "")
             msg_name = _get_message_name(msg) if use_msg_objects else None
@@ -461,11 +518,47 @@ def format_messages(config_manager: Any, messages: Union[str, List[Any]]) -> str
             str(template)
             .replace("{{name}}", user_name)
             .replace("{{role}}", "User")
-            .replace("{{content}}", str(messages))
+            .replace("{{content}}", str(effective_messages))
         )
         formatted_parts.append(part)
 
     final_message = divider.join(formatted_parts)
+
+    # --- Feature 1: Multi-Injection Pipeline ---
+    # Slot 1: Persona Preamble (before everything)
+    persona_preamble = config_manager.get_setting("formatting", "persona_preamble") or ""
+    if persona_preamble:
+        rendered_preamble = _render_injection(str(persona_preamble), user_name, char_name)
+        final_message = rendered_preamble + "\n" + final_message
+
+    # Slot 2: Context Bridge (after persona, before main content) — includes reasoning + character state
+    context_bridge = config_manager.get_setting("formatting", "context_bridge") or ""
+    context_parts = []
+    if context_bridge:
+        context_parts.append(_render_injection(str(context_bridge), user_name, char_name))
+    if reasoning_context:
+        context_parts.append(str(reasoning_context))
+    if character_state_context:
+        context_parts.append(str(character_state_context))
+    if context_parts:
+        bridge_block = "\n".join(context_parts)
+        # Insert after persona preamble but before the main formatted content
+        if persona_preamble:
+            # Find end of preamble (first line) and insert after
+            first_newline = final_message.find("\n")
+            if first_newline >= 0:
+                final_message = (
+                    final_message[: first_newline + 1]
+                    + bridge_block
+                    + "\n"
+                    + final_message[first_newline + 1 :]
+                )
+            else:
+                final_message = final_message + "\n" + bridge_block
+        else:
+            final_message = bridge_block + "\n" + final_message
+
+    # Legacy single injection (still supported)
     injection_pos = config_manager.get_setting("formatting", "injection_position")
     injection_content = config_manager.get_setting("formatting", "injection_content")
     if injection_content:
@@ -475,10 +568,35 @@ def format_messages(config_manager: Any, messages: Union[str, List[Any]]) -> str
         else:
             final_message = final_message + "\n" + rendered_injection
 
+    # Slot 3: Reasoning Nudge (before last user message — appended near end)
+    reasoning_nudge = config_manager.get_setting("formatting", "reasoning_nudge") or ""
+    if reasoning_nudge:
+        rendered_nudge = _render_injection(str(reasoning_nudge), user_name, char_name)
+        final_message = final_message + "\n" + rendered_nudge
+
+    # Slot 4: Format Directive (very last thing)
+    format_directive = config_manager.get_setting("formatting", "format_directive") or ""
+    if format_directive:
+        rendered_directive = _render_injection(str(format_directive), user_name, char_name)
+        final_message = final_message + "\n" + rendered_directive
+
+    # --- Feature 6: Realism Macro instruction blocks ---
+    if macro_overrides:
+        macro_blocks = get_macro_instruction_blocks(macro_overrides)
+        if macro_blocks:
+            final_message = final_message + "\n\n" + macro_blocks
+
     return final_message
 
 
-def format_request_messages(config_manager: Any, messages: Union[str, List[Any]]) -> str:
+def format_request_messages(
+    config_manager: Any,
+    messages: Union[str, List[Any]],
+    *,
+    macro_overrides: Optional[Dict[str, Any]] = None,
+    reasoning_context: str = "",
+    character_state_context: str = "",
+) -> str:
     """Render a provider request payload with text-completion passthrough.
 
     Chat transcripts still use the normal formatting pipeline. Raw strings are treated
@@ -487,7 +605,13 @@ def format_request_messages(config_manager: Any, messages: Union[str, List[Any]]
     """
     if isinstance(messages, str):
         return messages
-    return format_messages(config_manager, messages)
+    return format_messages(
+        config_manager,
+        messages,
+        macro_overrides=macro_overrides,
+        reasoning_context=reasoning_context,
+        character_state_context=character_state_context,
+    )
 
 
 def resolve_rendered_injection(

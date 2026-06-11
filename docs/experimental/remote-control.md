@@ -139,3 +139,7 @@ Why? Because they all stop/restart the server underneath the page. After that, t
     Yes. Up to **5** successful remote sessions are kept at once.
 
     If you keep signing in from more devices than that, the older ones get pruned.
+
+
+---
+

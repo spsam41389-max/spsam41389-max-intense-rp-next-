@@ -1,0 +1,1115 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>DeepLore Setup Wizard</title>
+    <!-- Import Outfit font & FontAwesome for modern UI icons -->
+    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <style>
+        :root {
+            --bg-color: #0b0b14;
+            --card-bg: rgba(18, 18, 29, 0.85);
+            --border-color: rgba(255, 255, 255, 0.08);
+            --accent-color: #8b5cf6;
+            --accent-hover: #a78bfa;
+            --text-primary: #ffffff;
+            --text-secondary: #9ca3af;
+            --text-muted: #6b7280;
+            --success-color: #10b981;
+            --error-color: #ef4444;
+            --warning-color: #f59e0b;
+            --info-color: #3b82f6;
+            --font-family: 'Outfit', sans-serif;
+            --border-radius: 8px;
+            --transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+        }
+
+        * {
+            box-sizing: border-box;
+            font-family: var(--font-family);
+            margin: 0;
+            padding: 0;
+        }
+
+        body {
+            background-color: var(--bg-color);
+            color: var(--text-primary);
+            width: 100vw;
+            height: 100vh;
+            overflow: hidden;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            font-size: 0.95rem;
+        }
+
+        .wizard-container {
+            width: 90%;
+            max-width: 650px;
+            height: 90vh;
+            background: var(--card-bg);
+            border: 1px solid var(--border-color);
+            border-radius: 12px;
+            box-shadow: 0 20px 40px rgba(0,0,0,0.5);
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+            backdrop-filter: blur(10px);
+        }
+
+        /* Steps progress bar */
+        .steps-nav {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 16px 24px;
+            background: rgba(0, 0, 0, 0.2);
+            border-bottom: 1px solid var(--border-color);
+            flex-shrink: 0;
+            overflow-x: auto;
+            scrollbar-width: none;
+        }
+        .steps-nav::-webkit-scrollbar {
+            display: none;
+        }
+
+        .step-indicator {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 4px;
+            cursor: pointer;
+            opacity: 0.4;
+            transition: var(--transition);
+            min-width: 50px;
+        }
+
+        .step-indicator.active {
+            opacity: 1;
+        }
+
+        .step-indicator.completed {
+            opacity: 0.85;
+            color: var(--success-color);
+        }
+
+        .step-circle {
+            width: 24px;
+            height: 24px;
+            border-radius: 50%;
+            background: #1e1e2f;
+            border: 2px solid var(--border-color);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 0.75rem;
+            font-weight: 700;
+            color: var(--text-secondary);
+            transition: var(--transition);
+        }
+
+        .step-indicator.active .step-circle {
+            border-color: var(--accent-color);
+            background: var(--accent-color);
+            color: white;
+            box-shadow: 0 0 8px var(--accent-color);
+        }
+
+        .step-indicator.completed .step-circle {
+            border-color: var(--success-color);
+            background: var(--success-color);
+            color: white;
+        }
+
+        .step-line {
+            flex: 1;
+            height: 2px;
+            background: var(--border-color);
+            margin: 0 8px;
+            min-width: 10px;
+        }
+
+        .step-line.completed {
+            background: var(--success-color);
+        }
+
+        /* Body & page layout */
+        .wizard-body {
+            flex: 1;
+            overflow-y: auto;
+            padding: 24px;
+            position: relative;
+        }
+
+        .wizard-page {
+            display: none;
+            flex-direction: column;
+            gap: 16px;
+            opacity: 0;
+            transition: opacity 0.3s ease;
+        }
+
+        .wizard-page.active {
+            display: flex;
+            opacity: 1;
+        }
+
+        h2 {
+            font-size: 1.4rem;
+            font-weight: 700;
+            color: var(--accent-hover);
+        }
+
+        .subtitle {
+            font-size: 0.85rem;
+            color: var(--text-secondary);
+            margin-top: -8px;
+            line-height: 1.4;
+        }
+
+        .card {
+            background: rgba(255, 255, 255, 0.03);
+            border: 1px solid var(--border-color);
+            border-radius: var(--border-radius);
+            padding: 14px;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+
+        .card h3 {
+            font-size: 0.95rem;
+            font-weight: 600;
+            color: var(--text-primary);
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .card p, .card ol, .card ul {
+            font-size: 0.85rem;
+            color: var(--text-secondary);
+            line-height: 1.4;
+            margin-left: 4px;
+        }
+
+        .card ol, .card ul {
+            margin-left: 18px;
+        }
+
+        /* Form Controls */
+        .form-group {
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+        }
+
+        .form-row {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 12px;
+        }
+
+        label {
+            font-size: 0.8rem;
+            color: var(--text-secondary);
+            font-weight: 600;
+        }
+
+        .field-hint {
+            font-size: 0.75rem;
+            color: var(--text-muted);
+            margin-top: -2px;
+        }
+
+        .input-text {
+            background: #151522;
+            border: 1px solid var(--border-color);
+            color: var(--text-primary);
+            padding: 8px 12px;
+            border-radius: 6px;
+            font-size: 0.9rem;
+            outline: none;
+            transition: var(--transition);
+            width: 100%;
+        }
+
+        .input-text:focus {
+            border-color: var(--accent-color);
+            box-shadow: 0 0 6px rgba(139, 92, 246, 0.25);
+        }
+
+        .checkbox-row {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            cursor: pointer;
+            font-size: 0.85rem;
+            color: var(--text-secondary);
+            margin-top: 4px;
+        }
+
+        .checkbox-row input {
+            cursor: pointer;
+        }
+
+        .radio-group {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+
+        .radio-row {
+            background: #151522;
+            border: 1px solid var(--border-color);
+            border-radius: var(--border-radius);
+            padding: 12px;
+            display: flex;
+            align-items: flex-start;
+            gap: 10px;
+            cursor: pointer;
+            transition: var(--transition);
+        }
+
+        .radio-row:hover {
+            border-color: rgba(255,255,255,0.15);
+        }
+
+        .radio-row input {
+            margin-top: 4px;
+            cursor: pointer;
+        }
+
+        .radio-desc {
+            display: flex;
+            flex-direction: column;
+            gap: 2px;
+        }
+
+        .radio-title {
+            font-size: 0.9rem;
+            font-weight: 600;
+            color: var(--text-primary);
+        }
+
+        /* Preset buttons styling */
+        .preset-group {
+            display: grid;
+            grid-template-columns: 1fr 1fr 1fr;
+            gap: 12px;
+        }
+
+        .preset-btn {
+            background: #151522;
+            border: 1px solid var(--border-color);
+            border-radius: var(--border-radius);
+            padding: 12px;
+            cursor: pointer;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 6px;
+            transition: var(--transition);
+        }
+
+        .preset-btn:hover {
+            border-color: rgba(255,255,255,0.15);
+        }
+
+        .preset-btn.active {
+            border-color: var(--accent-color);
+            background: rgba(139, 92, 246, 0.1);
+        }
+
+        .preset-btn i {
+            font-size: 1.2rem;
+            color: var(--accent-hover);
+        }
+
+        .preset-btn strong {
+            font-size: 0.85rem;
+            color: var(--text-primary);
+        }
+
+        .preset-btn span {
+            font-size: 0.75rem;
+            color: var(--text-secondary);
+        }
+
+        /* Connection result banner */
+        .result-banner {
+            padding: 10px 14px;
+            border-radius: 6px;
+            font-size: 0.85rem;
+            font-weight: 500;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .result-banner.success {
+            background: rgba(16, 185, 129, 0.15);
+            border: 1px solid var(--success-color);
+            color: var(--success-color);
+        }
+
+        .result-banner.error {
+            background: rgba(239, 68, 68, 0.15);
+            border: 1px solid var(--error-color);
+            color: var(--error-color);
+        }
+
+        /* Navigation footer */
+        .wizard-footer {
+            padding: 16px 24px;
+            background: rgba(0, 0, 0, 0.2);
+            border-top: 1px solid var(--border-color);
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            flex-shrink: 0;
+        }
+
+        .btn {
+            background: rgba(255, 255, 255, 0.04);
+            border: 1px solid var(--border-color);
+            color: var(--text-primary);
+            padding: 8px 16px;
+            border-radius: 6px;
+            cursor: pointer;
+            font-size: 0.85rem;
+            font-weight: 600;
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            transition: var(--transition);
+        }
+
+        .btn:hover:not(:disabled) {
+            background: rgba(255, 255, 255, 0.08);
+            border-color: rgba(255, 255, 255, 0.2);
+        }
+
+        .btn:disabled {
+            opacity: 0.3;
+            cursor: not-allowed;
+        }
+
+        .btn-primary {
+            background: var(--accent-color);
+            border-color: var(--accent-color);
+        }
+
+        .btn-primary:hover:not(:disabled) {
+            background: var(--accent-hover);
+            border-color: var(--accent-hover);
+        }
+
+        .btn-success {
+            background: var(--success-color);
+            border-color: var(--success-color);
+        }
+
+        .btn-success:hover:not(:disabled) {
+            background: #12d393;
+            border-color: #12d393;
+        }
+
+        /* Done view check */
+        .done-check {
+            font-size: 3.5rem;
+            color: var(--success-color);
+            display: flex;
+            justify-content: center;
+            margin: 16px 0;
+            animation: bounce 0.5s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+        }
+
+        @keyframes bounce {
+            0% { transform: scale(0.3); opacity: 0; }
+            50% { transform: scale(1.1); }
+            80% { transform: scale(0.9); }
+            100% { transform: scale(1); opacity: 1; }
+        }
+
+        /* Custom scrollbar */
+        ::-webkit-scrollbar {
+            width: 6px;
+        }
+        ::-webkit-scrollbar-track {
+            background: transparent;
+        }
+        ::-webkit-scrollbar-thumb {
+            background: rgba(255, 255, 255, 0.08);
+            border-radius: 3px;
+        }
+    </style>
+</head>
+<body>
+
+    <div class="wizard-container">
+        <!-- Steps Nav Indicator -->
+        <nav class="steps-nav" id="steps-nav">
+            <!-- Dynamic step indicator dots will be injected -->
+        </nav>
+
+        <!-- Pages Content Container -->
+        <main class="wizard-body">
+            
+            <!-- ═══ Step 1: Welcome ═══ -->
+            <div class="wizard-page active" id="page-1">
+                <h2>Welcome to DeepLore</h2>
+                <span class="subtitle">Your Obsidian knowledge vault, connected natively to IntenseRP Next.</span>
+                
+                <div class="card">
+                    <h3><i class="fa-solid fa-book-open"></i> What is this?</h3>
+                    <p>DeepLore links Obsidian markdown vaults directly to your IntenseRP roleplay generator, automatically retrieving and injecting relevant world, lore, scene, and character definitions when mentioned in chat.</p>
+                </div>
+
+                <div class="card">
+                    <h3><i class="fa-solid fa-gears"></i> Core Operations</h3>
+                    <ol>
+                        <li><strong>Scan Triggers</strong>: Mentions match keywords in frontmatter.</li>
+                        <li><strong>Filter Rules</strong>: Gating constraints verify location/scene states.</li>
+                        <li><strong>AI Selection</strong>: An LLM dynamically reviews and filters search logs.</li>
+                    </ol>
+                </div>
+
+                <p style="font-size: 0.8rem; color: var(--text-muted); text-align: center;">Click Next to begin guided Obsidian vault connection.</p>
+            </div>
+
+            <!-- ═══ Step 2: Connection ═══ -->
+            <div class="wizard-page" id="page-2">
+                <h2>Obsidian connection</h2>
+                <span class="subtitle">Connect to your local Obsidian app using the <em>Local REST API</em> community plugin.</span>
+
+                <div class="form-group">
+                    <label for="conn-host">Host Address</label>
+                    <input type="text" class="input-text" id="conn-host" value="127.0.0.1">
+                </div>
+
+                <div class="form-row">
+                    <div class="form-group">
+                        <label for="conn-port">Port Number</label>
+                        <input type="number" class="input-text" id="conn-port" value="27123">
+                    </div>
+                    <div class="form-group">
+                        <label for="conn-api-key">Obsidian API Key</label>
+                        <input type="password" class="input-text" id="conn-api-key" placeholder="Paste local API key here...">
+                    </div>
+                </div>
+
+                <label class="checkbox-row">
+                    <input type="checkbox" id="conn-https">
+                    <span>Use HTTPS Secure Port (default 27124)</span>
+                </label>
+
+                <div style="display:flex; justify-content:space-between; align-items:center; margin-top:8px;">
+                    <button class="btn" id="btn-test-connection"><i class="fa-solid fa-plug"></i> Test Connection</button>
+                    <div class="result-banner" id="connection-banner" style="display:none;"></div>
+                </div>
+            </div>
+
+            <!-- ═══ Step 3: Frontmatter Tags ═══ -->
+            <div class="wizard-page" id="page-3">
+                <h2>Frontmatter Tags</h2>
+                <span class="subtitle">Define key metadata tags to classify notes scanned from Obsidian.</span>
+
+                <div class="form-row">
+                    <div class="form-group">
+                        <label for="tag-lorebook">Lorebook Tag</label>
+                        <span class="field-hint">Notes with this tag are indexed.</span>
+                        <input type="text" class="input-text" id="tag-lorebook" value="lorebook">
+                    </div>
+                    <div class="form-group">
+                        <label for="tag-always">Constant Tag</label>
+                        <span class="field-hint">Always injected (e.g. system rules).</span>
+                        <input type="text" class="input-text" id="tag-always" value="lorebook-always">
+                    </div>
+                </div>
+
+                <div class="form-row">
+                    <div class="form-group">
+                        <label for="tag-seed">Seed Tag</label>
+                        <span class="field-hint">Injected context for new chats.</span>
+                        <input type="text" class="input-text" id="tag-seed" value="lorebook-seed">
+                    </div>
+                    <div class="form-group">
+                        <label for="tag-bootstrap">Bootstrap Tag</label>
+                        <span class="field-hint">Injected on first few messages.</span>
+                        <input type="text" class="input-text" id="tag-bootstrap" value="lorebook-bootstrap">
+                    </div>
+                </div>
+
+                <hr style="border: 0; border-top: 1px solid var(--border-color); margin: 6px 0;">
+
+                <div class="form-group">
+                    <label>Search and Match Mode</label>
+                    <div class="radio-group">
+                        <label class="radio-row">
+                            <input type="radio" name="search-mode" value="keywords" checked>
+                            <div class="radio-desc">
+                                <span class="radio-title">Keywords Only</span>
+                                <span class="field-hint">Fastest local processing. Exact trigger matches only.</span>
+                            </div>
+                        </label>
+                        <label class="radio-row">
+                            <input type="radio" name="search-mode" value="hybrid">
+                            <div class="radio-desc">
+                                <span class="radio-title">Hybrid Search (Recommended)</span>
+                                <span class="field-hint">Combines keyword scan, semantic vector embeddings, and BM25 rank.</span>
+                            </div>
+                        </label>
+                        <label class="radio-row">
+                            <input type="radio" name="search-mode" value="ai-search">
+                            <div class="radio-desc">
+                                <span class="radio-title">Two-Stage AI Filter</span>
+                                <span class="field-hint">Scans candidates locally, then calls active LLM to re-evaluate relevance.</span>
+                            </div>
+                        </label>
+                    </div>
+                </div>
+            </div>
+
+            <!-- ═══ Step 4: Vault Presets & Limits ═══ -->
+            <div class="wizard-page" id="page-4">
+                <h2>Limits &amp; Presets</h2>
+                <span class="subtitle">Set token budgets and scan depths based on vault dimensions.</span>
+
+                <div class="form-group">
+                    <label>Vault Preset Profile</label>
+                    <div class="preset-group">
+                        <button class="preset-btn" data-preset="small">
+                            <i class="fa-solid fa-seedling"></i>
+                            <strong>Small</strong>
+                            <span>&lt; 50 notes</span>
+                        </button>
+                        <button class="preset-btn active" data-preset="medium">
+                            <i class="fa-solid fa-tree"></i>
+                            <strong>Medium</strong>
+                            <span>50 - 200 notes</span>
+                        </button>
+                        <button class="preset-btn" data-preset="large">
+                            <i class="fa-solid fa-mountain"></i>
+                            <strong>Large</strong>
+                            <span>200+ notes</span>
+                        </button>
+                    </div>
+                </div>
+
+                <div class="form-row">
+                    <div class="form-group">
+                        <label for="limit-scan">Scan Depth</label>
+                        <span class="field-hint">Chat messages to scan back</span>
+                        <input type="number" class="input-text" id="limit-scan" value="4">
+                    </div>
+                    <div class="form-group">
+                        <label for="limit-max-budget">Token Budget</label>
+                        <span class="field-hint">Max tokens injected per turn</span>
+                        <input type="number" class="input-text" id="limit-max-budget" value="2048">
+                    </div>
+                </div>
+
+                <label class="checkbox-row">
+                    <input type="checkbox" id="gating-fuzzy" checked>
+                    <span>Enable Fuzzy Search triggers support</span>
+                </label>
+            </div>
+
+            <!-- ═══ Step 5: AI refinement ═══ -->
+            <div class="wizard-page" id="page-5">
+                <h2>Active LLM Driver</h2>
+                <span class="subtitle">Configuration profile for DeepLore AI search and Scribe agents.</span>
+
+                <div class="card">
+                    <h3><i class="fa-solid fa-brain"></i> Native Generation Sync</h3>
+                    <p>DeepLore Enhanced in IntenseRP Next integrates directly with your active generation slot. There is no need to configure API endpoints or credentials twice.</p>
+                    <p>Whether you use OpenAI, Anthropic, or local LLM drivers (KoboldCPP, Ollama), DeepLore leverages the configured active model and provider automatically.</p>
+                </div>
+
+                <label class="checkbox-row">
+                    <input type="checkbox" id="ai-refinement-enabled" checked>
+                    <span>Enable AI-refinement support for Scribe &amp; two-stage retrieval</span>
+                </label>
+            </div>
+
+            <!-- ═══ Step 6: Librarian ═══ -->
+            <div class="wizard-page" id="page-6">
+                <h2>Emma the Librarian</h2>
+                <span class="subtitle">Configure Librarian co-authoring tools to run in the background during chat.</span>
+
+                <div class="card">
+                    <h3><i class="fa-solid fa-book-bookmark"></i> Gaps &amp; Review Logs</h3>
+                    <p>When enabled, Emma reviews LLM responses in the background to detect when the writing model references undefined characters, locations, or lore terms. Gaps are queued into the Librarian tab for co-authoring reviews.</p>
+                </div>
+
+                <label class="checkbox-row">
+                    <input type="checkbox" id="lib-enabled" checked>
+                    <span>Enable Librarian gap detection services</span>
+                </label>
+
+                <div class="form-group" style="padding-left: 20px;" id="lib-sub-options">
+                    <label class="checkbox-row">
+                        <input type="checkbox" id="lib-flag" checked>
+                        <span>Flag Tool (AI writes notes draft suggestions)</span>
+                    </label>
+                    <label class="checkbox-row">
+                        <input type="checkbox" id="lib-search" checked>
+                        <span>Search Tool (AI can query vault indexes)</span>
+                    </label>
+                </div>
+            </div>
+
+            <!-- ═══ Step 7: Helpers Scaffolding ═══ -->
+            <div class="wizard-page" id="page-7">
+                <h2>Vault Helpers</h2>
+                <span class="subtitle">Create scaffolding and definitions directly in your Obsidian vault.</span>
+
+                <div class="card">
+                    <label class="checkbox-row">
+                        <input type="checkbox" id="create-fields-file" checked>
+                        <span>Create gating fields definitions (field-definitions.yaml)</span>
+                    </label>
+                    <div class="form-group">
+                        <label for="fields-file-path">File Path in Obsidian</label>
+                        <input type="text" class="input-text" id="fields-file-path" value="DeepLore/field-definitions.yaml">
+                    </div>
+                </div>
+
+                <div class="card">
+                    <label class="checkbox-row">
+                        <input type="checkbox" id="create-sessions-folder" checked>
+                        <span>Create Session Scribe folder (Sessions)</span>
+                    </label>
+                    <div class="form-group">
+                        <label for="sessions-folder-path">Folder Path in Obsidian</label>
+                        <input type="text" class="input-text" id="sessions-folder-path" value="Sessions">
+                    </div>
+                </div>
+
+                <div style="display:flex; justify-content:space-between; align-items:center;">
+                    <button class="btn" id="btn-create-helpers"><i class="fa-solid fa-folder-plus"></i> Write Helpers to Vault</button>
+                    <div class="result-banner" id="helpers-banner" style="display:none;"></div>
+                </div>
+            </div>
+
+            <!-- ═══ Step 8: World Info Import ═══ -->
+            <div class="wizard-page" id="page-8">
+                <h2>Import Existing Lorebook</h2>
+                <span class="subtitle">Import a SillyTavern World Info book or character card V2 into your vault.</span>
+
+                <div class="form-group">
+                    <label for="import-wi-json">SillyTavern World Info JSON payload (optional)</label>
+                    <textarea class="input-text" id="import-wi-json" style="height: 100px; font-family: monospace; font-size: 0.8rem;" placeholder="Paste JSON array or character card data..."></textarea>
+                </div>
+
+                <div class="form-group">
+                    <label for="import-wi-folder">Obsidian Destination Folder</label>
+                    <input type="text" class="input-text" id="import-wi-folder" placeholder="e.g. Imported">
+                </div>
+
+                <div style="display:flex; justify-content:space-between; align-items:center;">
+                    <button class="btn" id="btn-import-wi"><i class="fa-solid fa-file-import"></i> Convert &amp; Import</button>
+                    <div class="result-banner" id="import-banner" style="display:none;"></div>
+                </div>
+            </div>
+
+            <!-- ═══ Step 9: Done ═══ -->
+            <div class="wizard-page" id="page-9">
+                <div class="done-check">
+                    <i class="fa-solid fa-circle-check"></i>
+                </div>
+                <h2 style="text-align: center;">Setup Complete!</h2>
+                <p style="text-align: center; font-size: 0.9rem; color: var(--text-secondary); line-height: 1.4;">
+                    Your Obsidian vault is connected. DeepLore Enhanced settings are saved and fully active in IntenseRP Next.
+                </p>
+
+                <div class="card" style="margin-top: 10px;">
+                    <h3><i class="fa-solid fa-lightbulb"></i> Tips to start:</h3>
+                    <ul>
+                        <li>Tag notes with <code>#lorebook</code> (or tags specified in Step 3)</li>
+                        <li>Give notes <code>keys: [trigger1, trigger2]</code> in frontmatter</li>
+                        <li>Send triggers in chat to see Cartographer injection maps update</li>
+                    </ul>
+                </div>
+            </div>
+
+        </main>
+
+        <!-- Navigation Footer -->
+        <footer class="wizard-footer">
+            <button class="btn" id="btn-prev"><i class="fa-solid fa-arrow-left"></i> Previous</button>
+            <button class="btn btn-primary" id="btn-next">Next <i class="fa-solid fa-arrow-right"></i></button>
+            <button class="btn btn-success" id="btn-finish" style="display:none;"><i class="fa-solid fa-check"></i> Finish</button>
+        </footer>
+    </div>
+
+    <!-- ═══════════════════════════════════════════════════════════════════════════
+         Javascript
+         ═══════════════════════════════════════════════════════════════════════════ -->
+    <script>
+        const totalSteps = 9;
+        let currentStep = 1;
+        let originalSettings = null;
+
+        document.addEventListener("DOMContentLoaded", () => {
+            renderStepIndicators();
+            setupPresetListeners();
+            setupLibrarianToggles();
+            setupNavListeners();
+            loadCurrentConfig();
+        });
+
+        // Generate top steps dot indicator navigation
+        function renderStepIndicators() {
+            const stepsNav = document.getElementById("steps-nav");
+            stepsNav.innerHTML = "";
+            for (let i = 1; i <= totalSteps; i++) {
+                const stepInd = document.createElement("button");
+                stepInd.className = `step-indicator ${i === 1 ? 'active' : ''}`;
+                stepInd.setAttribute("data-step", i);
+                stepInd.innerHTML = `
+                    <div class="step-circle">${i}</div>
+                `;
+                stepInd.onclick = () => goToStep(i);
+                stepsNav.appendChild(stepInd);
+
+                if (i < totalSteps) {
+                    const stepLine = document.createElement("div");
+                    stepLine.className = "step-line";
+                    stepLine.id = `line-${i}`;
+                    stepsNav.appendChild(stepLine);
+                }
+            }
+        }
+
+        // Handle navigation actions
+        function setupNavListeners() {
+            document.getElementById("btn-prev").onclick = () => {
+                if (currentStep > 1) goToStep(currentStep - 1);
+            };
+
+            document.getElementById("btn-next").onclick = () => {
+                if (currentStep < totalSteps) goToStep(currentStep + 1);
+            };
+
+            document.getElementById("btn-finish").onclick = async () => {
+                await saveConfig();
+                window.location.href = "/deeplore/cartographer/ui";
+            };
+
+            document.getElementById("btn-test-connection").onclick = testConnection;
+            document.getElementById("btn-create-helpers").onclick = createHelpers;
+            document.getElementById("btn-import-wi").onclick = runImport;
+        }
+
+        // Step navigation logic
+        async function goToStep(step) {
+            if (step === currentStep) return;
+            
+            // Auto save config on step changes (best effort)
+            if (currentStep > 1 && currentStep < totalSteps) {
+                await saveConfig(true);
+            }
+
+            currentStep = step;
+
+            // Update UI pages
+            document.querySelectorAll(".wizard-page").forEach(page => {
+                page.classList.remove("active");
+            });
+            document.getElementById(`page-${step}`).classList.add("active");
+
+            // Update footer buttons
+            document.getElementById("btn-prev").disabled = (step === 1);
+            if (step === totalSteps) {
+                document.getElementById("btn-next").style.display = "none";
+                document.getElementById("btn-finish").style.display = "inline-flex";
+            } else {
+                document.getElementById("btn-next").style.display = "inline-flex";
+                document.getElementById("btn-finish").style.display = "none";
+            }
+
+            // Update step indicators
+            const steps = document.querySelectorAll(".step-indicator");
+            steps.forEach((s, idx) => {
+                const sNum = idx + 1;
+                s.className = "step-indicator";
+                if (sNum === currentStep) {
+                    s.classList.add("active");
+                } else if (sNum < currentStep) {
+                    s.classList.add("completed");
+                }
+
+                // Update line indicator colors
+                if (sNum < totalSteps) {
+                    const line = document.getElementById(`line-${sNum}`);
+                    if (line) {
+                        line.className = "step-line" + (sNum < currentStep ? " completed" : "");
+                    }
+                }
+            });
+        }
+
+        // Handle preset selections
+        function setupPresetListeners() {
+            const presets = document.querySelectorAll(".preset-btn");
+            presets.forEach(p => {
+                p.onclick = () => {
+                    presets.forEach(pr => pr.classList.remove("active"));
+                    p.classList.add("active");
+
+                    const name = p.getAttribute("data-preset");
+                    const scanInput = document.getElementById("limit-scan");
+                    const budgetInput = document.getElementById("limit-max-budget");
+
+                    if (name === "small") {
+                        scanInput.value = 3;
+                        budgetInput.value = 1024;
+                    } else if (name === "medium") {
+                        scanInput.value = 6;
+                        budgetInput.value = 2048;
+                    } else if (name === "large") {
+                        scanInput.value = 10;
+                        budgetInput.value = 4096;
+                    }
+                };
+            });
+        }
+
+        // Handle librarian toggles
+        function setupLibrarianToggles() {
+            const libCheck = document.getElementById("lib-enabled");
+            const libSub = document.getElementById("lib-sub-options");
+            libCheck.onchange = () => {
+                libSub.style.opacity = libCheck.checked ? 1 : 0.4;
+                document.getElementById("lib-flag").disabled = !libCheck.checked;
+                document.getElementById("lib-search").disabled = !libCheck.checked;
+            };
+        }
+
+        // Fetch current settings to pre-fill inputs
+        async function loadCurrentConfig() {
+            try {
+                const res = await fetch("/deeplore/cartographer/data");
+                if (res.ok) {
+                    const data = await res.json();
+                    const status = data.status;
+
+                    if (status) {
+                        document.getElementById("tag-lorebook").value = status.lorebook_tag || "lorebook";
+                        document.getElementById("limit-scan").value = status.entries_max || 4;
+                        document.getElementById("limit-max-budget").value = status.budget_tokens_max || 2048;
+                        
+                        // Select correct search mode radio
+                        const sMode = status.search_mode || "keywords";
+                        const r = document.querySelector(`input[name="search-mode"][value="${sMode}"]`);
+                        if (r) r.checked = true;
+                    }
+                }
+            } catch (e) {
+                console.warn("Failed to load initial configs: ", e);
+            }
+        }
+
+        // Save wizard config configurations
+        async function saveConfig(silent = false) {
+            // Read settings fields
+            const settings = {
+                enabled: true,
+                obsidian_host: document.getElementById("conn-host").value.trim(),
+                obsidian_port: parseInt(document.getElementById("conn-port").value.trim()) || 27123,
+                obsidian_api_key: document.getElementById("conn-api-key").value.trim(),
+                obsidian_https: document.getElementById("conn-https").checked,
+                
+                lorebook_tag: document.getElementById("tag-lorebook").value.trim(),
+                constant_tag: document.getElementById("tag-always").value.trim(),
+                seed_tag: document.getElementById("tag-seed").value.trim(),
+                bootstrap_tag: document.getElementById("tag-bootstrap").value.trim(),
+                
+                search_mode: document.querySelector('input[name="search-mode"]:checked').value,
+                scan_depth: parseInt(document.getElementById("limit-scan").value) || 4,
+                max_budget_tokens: parseInt(document.getElementById("limit-max-budget").value) || 2048,
+                fuzzy_search: document.getElementById("gating-fuzzy").checked,
+                
+                ai_refinement_enabled: document.getElementById("ai-refinement-enabled").checked,
+                emma_enabled: document.getElementById("lib-enabled").checked,
+                librarian_flag_enabled: document.getElementById("lib-flag").checked,
+                librarian_search_enabled: document.getElementById("lib-search").checked,
+                
+                field_definitions_path: document.getElementById("fields-file-path").value.trim(),
+                sessions_path: document.getElementById("sessions-folder-path").value.trim()
+            };
+
+            try {
+                const res = await fetch("/deeplore/cartographer/action", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                        action: "save_config",
+                        settings: settings
+                    })
+                });
+                const result = await res.json();
+                if (!result.ok && !silent) {
+                    alert("Failed to save settings: " + result.message);
+                }
+            } catch (err) {
+                if (!silent) alert("Save configurations request failure: " + err.message);
+            }
+        }
+
+        // Test Obsidian connection
+        async function testConnection() {
+            const banner = document.getElementById("connection-banner");
+            banner.style.display = "block";
+            banner.className = "result-banner";
+            banner.innerText = "Pinging local Obsidian Local REST API...";
+
+            // First, save current connection details
+            await saveConfig(true);
+
+            try {
+                // Call cartographer data endpoint to invoke test connection
+                const res = await fetch("/deeplore/cartographer/data");
+                const data = await res.json();
+                const status = data.status;
+
+                if (status.connected) {
+                    banner.className = "result-banner success";
+                    banner.innerHTML = `<i class="fa-solid fa-circle-check"></i> Connection verified! ${status.index_size} notes indexed successfully.`;
+                } else {
+                    banner.className = "result-banner error";
+                    banner.innerHTML = `<i class="fa-solid fa-triangle-exclamation"></i> Connection failed: ${status.error || "Offline"}`;
+                }
+            } catch (err) {
+                banner.className = "result-banner error";
+                banner.innerText = "HTTP request failed: " + err.message;
+            }
+        }
+
+        // Write scaffolding files to Obsidian
+        async function createHelpers() {
+            const banner = document.getElementById("helpers-banner");
+            banner.style.display = "block";
+            banner.className = "result-banner";
+            banner.innerText = "Writing helper files to Obsidian...";
+
+            const fieldsYaml = `fields:
+  - name: era
+    label: Era
+    type: string
+    multi: true
+    gating:
+      enabled: true
+      operator: match_any
+      tolerance: moderate
+    values: []
+    contextKey: era
+  - name: location
+    label: Location
+    type: string
+    multi: true
+    gating:
+      enabled: true
+      operator: match_any
+      tolerance: moderate
+    values: []
+    contextKey: location
+  - name: scene_type
+    label: Scene Type
+    type: string
+    multi: true
+    gating:
+      enabled: true
+      operator: match_any
+      tolerance: moderate
+    values: []
+    contextKey: scene_type
+  - name: character_present
+    label: Characters Present
+    type: string
+    multi: true
+    gating:
+      enabled: true
+      operator: match_any
+      tolerance: moderate
+    values: []
+    contextKey: character_present
+`;
+
+            await saveConfig(true);
+
+            try {
+                const res = await fetch("/deeplore/cartographer/action", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                        action: "create_helpers",
+                        fields_path: document.getElementById("fields-file-path").value.trim(),
+                        fields_yaml: fieldsYaml,
+                        sessions_path: document.getElementById("sessions-folder-path").value.trim(),
+                        create_fields: document.getElementById("create-fields-file").checked,
+                        create_sessions: document.getElementById("create-sessions-folder").checked
+                    })
+                });
+                const data = await res.json();
+                if (data.ok) {
+                    banner.className = "result-banner success";
+                    banner.innerHTML = `<i class="fa-solid fa-circle-check"></i> ${data.message || 'Scaffolding written.'}`;
+                } else {
+                    banner.className = "result-banner error";
+                    banner.innerHTML = `<i class="fa-solid fa-triangle-exclamation"></i> Action failed. Verify Obsidian connection first.`;
+                }
+            } catch (err) {
+                banner.className = "result-banner error";
+                banner.innerText = "Request failed: " + err.message;
+            }
+        }
+
+        // Import SillyTavern World Info JSON payload
+        async function runImport() {
+            const banner = document.getElementById("import-banner");
+            const jsonVal = document.getElementById("import-wi-json").value.trim();
+            const folderVal = document.getElementById("import-wi-folder").value.trim();
+
+            if (!jsonVal) {
+                banner.style.display = "block";
+                banner.className = "result-banner error";
+                banner.innerText = "Import JSON payload cannot be empty.";
+                return;
+            }
+
+            banner.style.display = "block";
+            banner.className = "result-banner";
+            banner.innerText = "Converting World Info format to Obsidian Markdown notes...";
+
+            await saveConfig(true);
+
+            try {
+                const res = await fetch("/deeplore/import-wi", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                        json_content: jsonVal,
+                        folder: folderVal
+                    })
+                });
+                const data = await res.json();
+                if (data.ok) {
+                    banner.className = "result-banner success";
+                    banner.innerHTML = `<i class="fa-solid fa-circle-check"></i> Success! Converted and imported ${data.imported} entries.`;
+                } else {
+                    banner.className = "result-banner error";
+                    banner.innerHTML = `<i class="fa-solid fa-triangle-exclamation"></i> Import failed: ${data.errors ? data.errors.join(", ") : "Unknown error"}`;
+                }
+            } catch (err) {
+                banner.className = "result-banner error";
+                banner.innerText = "HTTP request failed: " + err.message;
+            }
+        }
+    </script>
+</body>
+</html>

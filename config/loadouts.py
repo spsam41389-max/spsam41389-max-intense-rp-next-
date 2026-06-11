@@ -28,6 +28,7 @@ LOADOUT_BEHAVIOR_CATEGORY_BY_PROVIDER: dict[DriverProvider, str] = {
     DriverProvider.QWEN_LM: "qwen_behavior",
     DriverProvider.PERPLEXITY: "perplexity_behavior",
     DriverProvider.AI_STUDIO: "aistudio_behavior",
+    DriverProvider.GROK: "grok_behavior",
 }
 
 

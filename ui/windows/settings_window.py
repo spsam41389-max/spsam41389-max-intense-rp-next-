@@ -805,6 +805,7 @@ class SettingsWindow(QMainWindow):
         "qwen_behavior": "providers/qwen.svg",
         "perplexity_behavior": "providers/perplexity.svg",
         "aistudio_behavior": "providers/aistudio.svg",
+        "grok_behavior": "providers/grok.svg",
         "diagnostics": "bug.svg",
         "logfiles": "file.svg",
         "application_settings": "settings.svg",
@@ -822,6 +823,7 @@ class SettingsWindow(QMainWindow):
         DriverProvider.QWEN_LM: "qwen_behavior",
         DriverProvider.PERPLEXITY: "perplexity_behavior",
         DriverProvider.AI_STUDIO: "aistudio_behavior",
+        DriverProvider.GROK: "grok_behavior",
     }
     PROVIDER_BY_BEHAVIOR_CATEGORY = {
         behavior_key: provider
@@ -1210,13 +1212,16 @@ class SettingsWindow(QMainWindow):
             elif field.key == "log_dir":
                 widget.setPlaceholderText("Default (logs)...")
             widget.textChanged.connect(self._on_setting_changed)
-        elif field.type in [SettingType.STRING, SettingType.PASSWORD, SettingType.INTEGER]:
+        elif field.type in [SettingType.STRING, SettingType.PASSWORD, SettingType.INTEGER, SettingType.FLOAT]:
             widget = StyledLineEdit()
             if field.type == SettingType.PASSWORD:
                 widget.setEchoMode(QLineEdit.Password)
             elif field.type == SettingType.INTEGER:
                 from PySide6.QtGui import QIntValidator
                 widget.setValidator(QIntValidator())
+            elif field.type == SettingType.FLOAT:
+                from PySide6.QtGui import QDoubleValidator
+                widget.setValidator(QDoubleValidator())
 
             if field.key == "config_storage_custom_path":
                 widget.setPlaceholderText("Custom config directory...")
@@ -1245,6 +1250,7 @@ class SettingsWindow(QMainWindow):
                         "QwenLM": "providers/qwen.svg",
                         "Perplexity": "providers/perplexity.svg",
                         "Google AI Studio": "providers/aistudio.svg",
+                        "Grok": "providers/grok.svg",
                     }.get(provider_name)
                     if not icon_file:
                         continue
@@ -1312,6 +1318,12 @@ class SettingsWindow(QMainWindow):
                 widget.clicked.connect(self._clear_all_persistent_profiles)
             elif field.action == "check_for_updates":
                 widget.clicked.connect(self._check_for_updates)
+            elif field.action == "test_obsidian_connection":
+                widget.clicked.connect(self._test_obsidian_connection)
+            elif field.action == "open_deeplore_graph":
+                widget.clicked.connect(self._open_deeplore_graph)
+            elif field.action == "export_deeplore_diagnostics":
+                widget.clicked.connect(self._export_deeplore_diagnostics)
         
         if widget:
             full_key = f"{category_key}.{field.key}"
@@ -1360,9 +1372,11 @@ class SettingsWindow(QMainWindow):
             if section.key == "provider_behavior":
                 for behavior_key, groups in PROVIDER_BEHAVIOR_GROUPS.items():
                     for index, group in enumerate(groups):
+                        if not isinstance(group, dict):
+                            continue
                         card_key = f"provider_behavior::{behavior_key}::{index}"
                         self._dynamic_card_titles.setdefault(card_key, str(group.get("title") or "Provider"))
-                        for field_key in group.get("fields", []):
+                        for field_key in (group.get("fields") or []):
                             field = self._resolve_field_def(behavior_key, field_key)
                             if field is None:
                                 continue
@@ -1422,7 +1436,7 @@ class SettingsWindow(QMainWindow):
         try:
             if field.type == SettingType.BOOLEAN:
                 widget.setChecked(bool(value))
-            elif field.type in [SettingType.STRING, SettingType.DIRECTORY, SettingType.PASSWORD, SettingType.INTEGER]:
+            elif field.type in [SettingType.STRING, SettingType.DIRECTORY, SettingType.PASSWORD, SettingType.INTEGER, SettingType.FLOAT]:
                 widget.setText(str(value) if value is not None else "")
             elif field.type == SettingType.TEXTAREA:
                 widget.setPlainText(str(value) if value is not None else "")
@@ -2091,13 +2105,15 @@ class SettingsWindow(QMainWindow):
             DriverProvider.QWEN_LM: "providers/qwen.svg",
             DriverProvider.PERPLEXITY: "providers/perplexity.svg",
             DriverProvider.AI_STUDIO: "providers/aistudio.svg",
+            DriverProvider.GROK: "providers/grok.svg",
         }.get(provider)
 
     def _clone_loadout(self, loadout: LoadoutDefinition) -> LoadoutDefinition:
+        ls = loadout.settings if isinstance(getattr(loadout, "settings", None), dict) else {}
         return LoadoutDefinition(
             name=loadout.name,
             provider=loadout.provider,
-            settings=copy.deepcopy(loadout.settings),
+            settings=copy.deepcopy(ls),
             meta_comment=loadout.meta_comment,
         )
 
@@ -2110,6 +2126,7 @@ class SettingsWindow(QMainWindow):
             DriverProvider.QWEN_LM,
             DriverProvider.PERPLEXITY,
             DriverProvider.AI_STUDIO,
+            DriverProvider.GROK,
         ):
             behavior_key = self.BEHAVIOR_CATEGORY_BY_PROVIDER.get(provider)
             if not behavior_key:
@@ -2134,6 +2151,7 @@ class SettingsWindow(QMainWindow):
             DriverProvider.QWEN_LM,
             DriverProvider.PERPLEXITY,
             DriverProvider.AI_STUDIO,
+            DriverProvider.GROK,
         ):
             behavior_key = self.BEHAVIOR_CATEGORY_BY_PROVIDER.get(provider)
             if not behavior_key:
@@ -2242,6 +2260,7 @@ class SettingsWindow(QMainWindow):
             DriverProvider.QWEN_LM,
             DriverProvider.PERPLEXITY,
             DriverProvider.AI_STUDIO,
+            DriverProvider.GROK,
         ):
             behavior_key = self.BEHAVIOR_CATEGORY_BY_PROVIDER.get(provider)
             if not behavior_key:
@@ -2414,12 +2433,13 @@ class SettingsWindow(QMainWindow):
             self._restore_base_controlled_values()
             return
 
+        ls = current_loadout.settings if isinstance(getattr(current_loadout, "settings", None), dict) else {}
         for field_key, (category_key, _field_def) in get_loadout_field_bindings(provider).items():
             full_key = f"{category_key}.{field_key}"
             widget = self.field_widgets.get(full_key)
             if widget is None:
                 continue
-            value = copy.deepcopy(current_loadout.settings.get(field_key))
+            value = copy.deepcopy(ls.get(field_key))
             self._set_widget_value(widget, value)
 
     def _sync_loadout_controlled_editability(self) -> None:
@@ -2471,7 +2491,8 @@ class SettingsWindow(QMainWindow):
         if current_loadout is None or provider is None:
             return
 
-        updated_settings = copy.deepcopy(current_loadout.settings)
+        ls = current_loadout.settings if isinstance(getattr(current_loadout, "settings", None), dict) else {}
+        updated_settings = copy.deepcopy(ls)
         for field_key, (category_key, field_def) in get_loadout_field_bindings(provider).items():
             full_key = f"{category_key}.{field_key}"
             if full_key not in self.field_widgets:
@@ -2522,7 +2543,8 @@ class SettingsWindow(QMainWindow):
         self._capture_current_loadout_from_widgets(behavior_key)
         selected_loadout = self._selected_loadout_for_behavior(behavior_key)
         if selected_loadout is not None:
-            new_settings = copy.deepcopy(selected_loadout.settings)
+            ls = selected_loadout.settings if isinstance(getattr(selected_loadout, "settings", None), dict) else {}
+            new_settings = copy.deepcopy(ls)
         else:
             new_settings = build_visual_loadout_settings(self.config_manager, provider)
             for field_key, (category_key, _field_def) in get_loadout_field_bindings(provider).items():
@@ -2737,6 +2759,8 @@ class SettingsWindow(QMainWindow):
         provider_cards = []
         insert_index = max(0, section_layout.count() - 1)
         for index, group in enumerate(groups):
+            if not isinstance(group, dict):
+                continue
             card_key = f"provider_behavior::{normalized_key}::{index}"
             self._dynamic_card_titles[card_key] = str(group.get("title") or "Provider")
             card_widget = self._build_behavior_group_card(group, normalized_key, "provider_behavior", card_key)
@@ -2797,6 +2821,8 @@ class SettingsWindow(QMainWindow):
                 timer.start(0)
 
     def _build_behavior_group_card(self, group: dict, behavior_key: str, section_key: str, card_key: str):
+        if not isinstance(group, dict):
+            group = {}
         group_card = QWidget()
         group_card.setStyleSheet(
             f"""
@@ -2819,8 +2845,9 @@ class SettingsWindow(QMainWindow):
         icon_label = QLabel()
         icon_label.setStyleSheet("background-color: transparent;")
         icon_label.setFixedSize(18, 18)
+        icon_val = group.get("icon") if isinstance(group, dict) else None
         pixmap = IconUtils.get_pixmap(
-            str(group.get("icon") or "settings.svg"),
+            str(icon_val or "settings.svg"),
             color=BrandColors.ACCENT,
             size=18,
             dpr=self.devicePixelRatioF(),
@@ -2829,7 +2856,8 @@ class SettingsWindow(QMainWindow):
             icon_label.setPixmap(pixmap)
         header_layout.addWidget(icon_label, 0, Qt.AlignVCenter)
 
-        title = QLabel(str(group.get("title") or "Group"))
+        title_val = group.get("title") if isinstance(group, dict) else None
+        title = QLabel(str(title_val or "Group"))
         title.setStyleSheet(
             f"""
             color: {BrandColors.TEXT_PRIMARY};
@@ -2852,7 +2880,8 @@ class SettingsWindow(QMainWindow):
         content_layout.setContentsMargins(0, 0, 0, 0)
         content_layout.setSpacing(6)
 
-        for field_key in group.get("fields", []):
+        fields = group.get("fields") if isinstance(group, dict) else None
+        for field_key in (fields or []):
             field = self._resolve_field_def(behavior_key, field_key)
             if field is None:
                 continue
@@ -3277,6 +3306,9 @@ class SettingsWindow(QMainWindow):
             value = widget.isChecked()
         elif field_def.type in [SettingType.STRING, SettingType.PASSWORD]:
             value = widget.text()
+        elif field_def.type == SettingType.FLOAT:
+            text_value = widget.text()
+            value = float(text_value) if text_value else 0.0
         elif field_def.type == SettingType.DIRECTORY:
             value = widget.text().strip()
             if getattr(field_def, "nullable", False) and not value:
@@ -4127,6 +4159,80 @@ class SettingsWindow(QMainWindow):
         if content_widget:
             content_widget.setPlainText("[Important Instructions]")
 
+    def _test_obsidian_connection(self):
+        host_w = self.field_widgets.get("deeplore.obsidian_host")
+        port_w = self.field_widgets.get("deeplore.obsidian_port")
+        key_w = self.field_widgets.get("deeplore.obsidian_api_key")
+        https_w = self.field_widgets.get("deeplore.obsidian_https")
+
+        host = host_w.text().strip() if host_w else "127.0.0.1"
+        port = int(port_w.text()) if port_w and port_w.text() else 27123
+        api_key = key_w.text().strip() if key_w else ""
+        use_https = https_w.isChecked() if https_w else False
+
+        from utils.obsidian_client import ObsidianClient
+        import asyncio
+
+        btn = self.sender()
+        if btn and hasattr(btn, "setEnabled"):
+            btn.setEnabled(False)
+            btn.setText("Testing...")
+            QApplication.processEvents()
+
+        try:
+            loop = asyncio.new_event_loop()
+            res = loop.run_until_complete(ObsidianClient.test_connection(host, port, api_key, use_https))
+            loop.close()
+            if res.get("ok"):
+                QMessageBox.information(self, "Connection Test", "Connection successful! Obsidian Local REST API is reachable.")
+            else:
+                QMessageBox.warning(self, "Connection Test", f"Connection failed:\n\n{res.get('error')}")
+        except Exception as e:
+            QMessageBox.warning(self, "Connection Test", f"Error trying to connect:\n\n{e}")
+        finally:
+            if btn and hasattr(btn, "setEnabled"):
+                btn.setEnabled(True)
+                btn.setText("Test Connection")
+
+    def _open_deeplore_graph(self):
+        try:
+            from ui.windows.deeplore_graph_window import DeepLoreGraphWindow
+            self._graph_win = DeepLoreGraphWindow(parent=self)
+            self._graph_win.show()
+        except Exception as e:
+            QMessageBox.warning(self, "Graph Error", f"Failed to open Relationship Graph:\n\n{e}")
+
+    def _export_deeplore_diagnostics(self):
+        try:
+            from PySide6.QtWidgets import QFileDialog
+            from utils.deeplore.diagnostics import DeepLoreDiagnostics
+            import json
+
+            file_path, _ = QFileDialog.getSaveFileName(
+                self,
+                "Save DeepLore Diagnostics Logs",
+                "deeplore_diagnostics.json",
+                "JSON Files (*.json)"
+            )
+            if not file_path:
+                return
+
+            logs = DeepLoreDiagnostics.get_scrubbed_logs(self.config_manager)
+            with open(file_path, "w", encoding="utf-8") as f:
+                json.dump({"logs": logs}, f, indent=4)
+
+            QMessageBox.information(
+                self,
+                "Export Success",
+                f"Successfully exported {len(logs)} trace events to:\n\n{file_path}"
+            )
+        except Exception as e:
+            QMessageBox.warning(
+                self,
+                "Export Error",
+                f"Failed to export DeepLore diagnostics:\n\n{e}"
+            )
+
     def _get_profiles_root_dir(self) -> Path:
         base_dir = Path(getattr(self.config_manager, "config_dir", "config_data")).resolve()
         return (base_dir / "playwright_profiles").resolve()
@@ -4453,6 +4559,9 @@ class SettingsWindow(QMainWindow):
                         value = widget.isChecked()
                     elif field.type in [SettingType.STRING, SettingType.PASSWORD]:
                         value = widget.text()
+                    elif field.type == SettingType.FLOAT:
+                        text_val = widget.text()
+                        value = float(text_val) if text_val else 0.0
                     elif field.type == SettingType.DIRECTORY:
                         value = widget.text().strip()
                         if getattr(field, "nullable", False) and not value:

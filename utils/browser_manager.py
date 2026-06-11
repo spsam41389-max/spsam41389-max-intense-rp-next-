@@ -12,12 +12,87 @@ from patchright.async_api import async_playwright
 
 from utils.logger import Logger
 
+class SharedBrowserManager:
+    """Manages a singleton Playwright browser instance shared across the application."""
+    _playwright = None
+    _browser = None
+    _launch_lock = asyncio.Lock()
+
+    @classmethod
+    async def get_browser(cls):
+        """Returns the shared browser instance, launching it if necessary."""
+        async with cls._launch_lock:
+            if cls._browser is None or not cls._browser.is_connected():
+                # Clean up stale resources if necessary
+                if cls._browser is not None:
+                    try:
+                        await cls._browser.close()
+                    except Exception:
+                        pass
+                    cls._browser = None
+                if cls._playwright is not None:
+                    try:
+                        await cls._playwright.stop()
+                    except Exception:
+                        pass
+                    cls._playwright = None
+
+                cls._playwright = await async_playwright().start()
+                # Launch ONE Chromium instance
+                cls._browser = await cls._playwright.chromium.launch(
+                    headless=False,
+                    args=[
+                        "--disable-blink-features=AutomationControlled",
+                        "--no-sandbox",
+                        "--disable-dev-shm-usage",
+                        "--disable-background-timer-throttling",
+                        "--disable-backgrounding-occluded-windows",
+                        "--disable-renderer-backgrounding",
+                        "--disable-background-media-suspend",
+                        "--disable-ipc-flooding-protection",
+                        "--disable-gpu",
+                        "--disable-software-rasterizer",
+                        "--disable-extensions",
+                        "--disable-component-extensions-with-background-pages",
+                        "--disable-default-apps",
+                        "--disable-hang-monitor",
+                        "--disable-prompt-on-repost",
+                        "--disable-sync",
+                        "--metrics-recording-only",
+                        "--no-first-run",
+                        "--disable-breakpad",
+                        "--disable-features=TranslateUI",
+                        "--disable-features=IsolateOrigins",
+                        "--js-flags=--max-old-space-size=512",
+                    ]
+                )
+        return cls._browser
+
+    @classmethod
+    async def close_browser(cls):
+        """Closes the shared browser and stops the Playwright instance."""
+        async with cls._launch_lock:
+            if cls._browser is not None:
+                try:
+                    await cls._browser.close()
+                except Exception:
+                    pass
+                cls._browser = None
+            if cls._playwright is not None:
+                try:
+                    await cls._playwright.stop()
+                except Exception:
+                    pass
+                cls._playwright = None
+
+
 
 StatusCallback = Callable[[str], None]
 
 
 @dataclass(frozen=True)
 class PatchrightCommandResult:
+    """Encapsulates the result of a Playwright/Patchright CLI command execution."""
     args: tuple[str, ...]
     returncode: int
     stdout: str = ""
@@ -25,6 +100,7 @@ class PatchrightCommandResult:
 
     @property
     def combined_output(self) -> str:
+        """Merges stdout and stderr into a single string, removing duplicates."""
         parts: list[str] = []
         stdout = (self.stdout or "").strip()
         stderr = (self.stderr or "").strip()
@@ -37,10 +113,12 @@ class PatchrightCommandResult:
 
     @property
     def other_installations_detected(self) -> bool:
+        """Checks if the output indicates other Playwright installations are present."""
         return "used by other playwright installations" in self.combined_output.lower()
 
     @property
     def other_installations_browser_count(self) -> int | None:
+        """Attempts to parse the number of other browser installations from the output."""
         match = re.search(
             r"There are still (\d+) browsers left, used by other Playwright installations\.",
             self.combined_output,

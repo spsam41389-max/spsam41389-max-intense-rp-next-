@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import inspect
 from collections import Counter
 from typing import Any
@@ -204,24 +205,56 @@ class ParallelDriversManager:
         )
         Logger.info(f"Starting Providers in Parallel runtime for: {providers_text}")
 
-        try:
-            for provider, driver in self._driver_entries:
-                label = self._driver_labels_by_id.get(id(driver), provider.value)
-                driver_status_callback = None
-                if status_callback is not None:
-                    driver_status_callback = (
-                        lambda message, current_label=label: status_callback(f"{current_label}: {message}")
-                    )
+        async def _start_one(provider: DriverProvider, driver) -> tuple[DriverProvider, bool, str]:
+            label = self._driver_labels_by_id.get(id(driver), provider.value)
+            driver_status_callback = None
+            if status_callback is not None:
+                driver_status_callback = (
+                    lambda message, current_label=label: status_callback(f"{current_label}: {message}")
+                )
+            try:
                 await driver.start(status_callback=driver_status_callback)
-            self.is_running = True
-            Logger.success("Providers in Parallel runtime started successfully.")
-        except Exception:
-            Logger.warning("Providers in Parallel runtime failed during startup. Cleaning up...")
+                Logger.success(f"Providers in Parallel: {label} started successfully.")
+                return provider, True, ""
+            except Exception as exc:
+                Logger.error(f"Providers in Parallel: {label} failed to start: {exc}")
+                try:
+                    await driver.close()
+                except Exception as close_err:
+                    Logger.debug(f"Providers in Parallel: {label} cleanup after failed start raised: {close_err}")
+                return provider, False, str(exc)
+
+        # Launch all drivers concurrently
+        results = await asyncio.gather(
+            *[_start_one(provider, driver) for provider, driver in self._driver_entries],
+            return_exceptions=False,
+        )
+
+        started_count = sum(1 for _, ok, _ in results if ok)
+        failed = [(p, err) for p, ok, err in results if not ok]
+
+        if started_count == 0:
+            Logger.error("Providers in Parallel: ALL agents failed to start. Aborting.")
             try:
                 await self.close()
             except Exception as close_error:
-                Logger.debug(f"Providers in Parallel cleanup after failed startup raised: {close_error}")
-            raise
+                Logger.debug(f"Providers in Parallel cleanup raised: {close_error}")
+            raise RuntimeError(
+                f"All {len(self._driver_entries)} parallel agents failed to start. "
+                "Check logs for individual agent errors."
+            )
+
+        if failed:
+            for prov, err in failed:
+                Logger.warning(
+                    f"Providers in Parallel: {prov.value} is dead but {started_count} other agent(s) "
+                    f"are running. Continuing with partial parallel runtime. Error: {err}"
+                )
+
+        self.is_running = True
+        Logger.success(
+            f"Providers in Parallel runtime started: {started_count}/{len(self._driver_entries)} agents alive."
+        )
 
     async def close(self) -> None:
         Logger.info("Closing Providers in Parallel runtime...")

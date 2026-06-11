@@ -65,7 +65,7 @@ When enabled, IntenseRP includes GLM's reasoning in the response, wrapped in `<t
 
 GLM Chat Search can be toggled via IntenseRP.
 
-GLM streams internal tool/search payloads into the same response stream (wrapped in `<glm_block>...</glm_block>`). IntenseRP strips these blocks, so search results are **not sent** to the client.
+GLM streams internal tool/search payloads into the same response stream (wrapped in `<glm_block>...</glm_block>`). IntenseRP parses these blocks and forwards search queries and results in clean Markdown (inside the thinking block if Send Deep Think is enabled, or as standard blockquotes if disabled) so they do not break client markdown parsers.
 
 :material-arrow-right: **Settings** -> **Provider Behavior** -> **GLM Chat** -> **Enable Search**
 
@@ -271,3 +271,7 @@ GLM has a few quirks worth knowing about, that could look as broken (but really 
 ## :material-arrow-left: Back to Providers
 
 [:material-arrow-left: Providers Overview](../providers.md)
+
+
+---
+

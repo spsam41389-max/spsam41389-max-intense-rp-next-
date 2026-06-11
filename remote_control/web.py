@@ -27,6 +27,7 @@ PROVIDER_ICON_MAP: dict[str, str] = {
     DriverProvider.QWEN_LM.value: "providers/qwen.svg",
     DriverProvider.PERPLEXITY.value: "providers/perplexity.svg",
     DriverProvider.AI_STUDIO.value: "providers/aistudio.svg",
+    DriverProvider.GROK.value: "providers/grok.svg",
 }
 
 

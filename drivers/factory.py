@@ -5,6 +5,7 @@ from typing import Any
 from aistudio_driver import AIStudioDriver
 from deepseek_driver import DeepSeekDriver
 from glm_driver import GLMDriver
+from grok_driver import GrokDriver
 from moonshot_driver import MoonshotDriver
 from perplexity_driver import PerplexityDriver
 from qwen_driver import QwenLMDriver
@@ -37,6 +38,8 @@ def create_driver_for_provider(config_manager: Any, provider: DriverProvider) ->
         return PerplexityDriver(scoped_config)
     if provider == DriverProvider.AI_STUDIO:
         return AIStudioDriver(scoped_config)
+    if provider == DriverProvider.GROK:
+        return GrokDriver(scoped_config)
 
     return DeepSeekDriver(scoped_config)
 

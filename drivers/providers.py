@@ -13,6 +13,7 @@ class DriverProvider(str, Enum):
     QWEN_LM = "QwenLM"
     PERPLEXITY = "Perplexity"
     AI_STUDIO = "Google AI Studio"
+    GROK = "Grok"
     # Backwards compatible alias (legacy label was "Moonshot / Kimi")
     MOONSHOT_KIMI = "Moonshot"
 
@@ -78,6 +79,17 @@ class DriverProvider(str, Enum):
             "gemini web",
         }:
             return cls.AI_STUDIO
+        if normalized in {
+            "grok",
+            "grok xai",
+            "grok.x.ai",
+            "grok.com",
+            "xai",
+            "x.ai",
+            "grok ai",
+            "grokai",
+        }:
+            return cls.GROK
 
         return None
 

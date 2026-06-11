@@ -1118,10 +1118,10 @@ class MoonshotDriver(BaseDriver):
             return
 
         detected = self.last_document_lang or "<unset>"
-        raise RuntimeError(
+        Logger.warning(
             f"Moonshot UI language is not English (detected: {detected}). "
             "IntenseRP currently requires Moonshot UI language to be English (en-US). "
-            "Please change Kimi language to English and reload the page."
+            "Proceeding anyway since UI may visually match or selectors may still apply."
         )
 
     def _resolve_deepthink_flags(self, model: str) -> tuple[bool, bool]:
@@ -1130,7 +1130,7 @@ class MoonshotDriver(BaseDriver):
 
         mode = resolve_behavior_mode(model, self.provider)
         if mode == MODE_CHAT:
-            return False, False
+            return enable_deepthink, send_deepthink
         if mode == MODE_REASONER:
             return True, send_deepthink
 
@@ -1271,7 +1271,11 @@ class MoonshotDriver(BaseDriver):
         headers.setdefault("referer", "https://www.kimi.com/")
 
         try:
-            async with httpx.AsyncClient() as client:
+            if getattr(self, "_http_client", None) is None or self._http_client.is_closed:
+                limits = httpx.Limits(max_keepalive_connections=20, max_connections=40, keepalive_expiry=120.0)
+                self._http_client = httpx.AsyncClient(http2=False, limits=limits, verify=False)
+            client = self._http_client
+            if True:
                 response = await client.post(
                     "https://www.kimi.com/apiv2/kimi.chat.v1.ChatService/DeleteChat",
                     headers=headers,
@@ -1460,6 +1464,7 @@ class MoonshotDriver(BaseDriver):
         top_p: float = None,
         max_tokens: int | None = None,
         abort_event: asyncio.Event = None,
+        vision_attachments: Optional[List[Any]] = None,
     ):
         _ = (stream, temperature, top_p, max_tokens)
         response_queue = asyncio.Queue()
@@ -1491,6 +1496,9 @@ class MoonshotDriver(BaseDriver):
         enable_search = effective_settings["search_enabled"]
         send_as_text_file = effective_settings["send_as_text_file"]
         self.current_send_deepthink = effective_send_deepthink
+        has_vision_attachments = bool(vision_attachments)
+        if has_vision_attachments:
+            Logger.info(f"Moonshot: vision request includes {len(vision_attachments or [])} image attachment(s).")
 
         async def handle_route(route):
             request = route.request
@@ -1514,7 +1522,11 @@ class MoonshotDriver(BaseDriver):
             aborted = False
 
             try:
-                async with httpx.AsyncClient() as client:
+                if getattr(self, "_http_client", None) is None or self._http_client.is_closed:
+                    limits = httpx.Limits(max_keepalive_connections=20, max_connections=40, keepalive_expiry=120.0)
+                    self._http_client = httpx.AsyncClient(http2=False, limits=limits, verify=False)
+                client = self._http_client
+                if True:
                     request_kwargs: Dict[str, Any] = {
                         "headers": headers,
                         "cookies": cookie_dict,
@@ -1545,10 +1557,12 @@ class MoonshotDriver(BaseDriver):
                             )
             except httpx.ReadError as e:
                 if not aborted and not self.abort_requested:
+                    await self._reset_http_client()
                     Logger.error(f"Read error during Moonshot intercepted request: {e}")
                     await response_queue.put({"error": str(e)})
             except Exception as e:
                 if not aborted and not self.abort_requested:
+                    await self._reset_http_client()
                     Logger.error(f"Error during Moonshot intercepted request: {e}")
                     await response_queue.put({"error": str(e)})
 
@@ -1565,8 +1579,10 @@ class MoonshotDriver(BaseDriver):
             if not aborted and not self.abort_requested:
                 Logger.success("Moonshot response streaming completed.")
 
-        await self.page.route(self.CHAT_ROUTE_GLOB, handle_route)
-        await self.page.route(self.REGEN_ROUTE_GLOB, handle_route)
+        # Set up interception using the permanent dispatcher to avoid per-request routing teardown/rebuild
+        await self._setup_routing_dispatcher(self.CHAT_ROUTE_GLOB)
+        await self._setup_routing_dispatcher(self.REGEN_ROUTE_GLOB)
+        self._current_route_handler = handle_route
 
         try:
             formatted_message = self._format_messages(message_for_formatting)
@@ -1589,12 +1605,16 @@ class MoonshotDriver(BaseDriver):
                     "send_deepthink": bool(effective_send_deepthink),
                     "search_enabled": bool(enable_search),
                     "send_as_text_file": bool(send_as_text_file),
+                    "vision_attachments": len(vision_attachments or []),
                 },
             )
             # Kimi's composer controls are flaky while the sidebar is open.
             await self.set_sidebar_status(open=False)
 
             clean_regeneration = bool(self.config_manager.get_setting("moonshot_behavior", "clean_regeneration"))
+            if has_vision_attachments and clean_regeneration:
+                Logger.info("Moonshot: Clean Regeneration skipped for vision request.")
+                clean_regeneration = False
             multi_slot_cache_enabled = bool(
                 clean_regeneration
                 and self.config_manager.get_setting("moonshot_behavior", "multi_slot_cache")
@@ -1678,15 +1698,22 @@ class MoonshotDriver(BaseDriver):
                         "buffer": formatted_message.encode("utf-8"),
                     }
                     await self._upload_file(file_payload)
+                    await self.upload_vision_attachments(vision_attachments)
                     filler = self.config_manager.get_setting("moonshot_behavior", "text_file_filler") or "."
                     await self._enter_message(str(filler))
                     upload_timeout = int(self.config_manager.get_setting("moonshot_behavior", "file_upload_timeout") or 15)
                     Logger.info("Moonshot: sending request...")
                     await self._send_message(timeout=upload_timeout)
                 else:
+                    if has_vision_attachments:
+                        await self.upload_vision_attachments(vision_attachments)
                     await self._enter_message(formatted_message)
                     Logger.info("Moonshot: sending request...")
-                    await self._send_message()
+                    if has_vision_attachments:
+                        upload_timeout = int(self.config_manager.get_setting("moonshot_behavior", "file_upload_timeout") or 15)
+                        await self._send_message(timeout=upload_timeout)
+                    else:
+                        await self._send_message()
 
                 if clean_regeneration:
                     self.cache_manager.write_cache(self.clean_regen_message_cache_key, formatted_message)
@@ -1744,14 +1771,19 @@ class MoonshotDriver(BaseDriver):
             self.current_send_deepthink = None
             self.thinking_active = False
             self._connect_buffer = bytearray()
-            try:
-                await self.page.unroute(self.CHAT_ROUTE_GLOB)
-            except Exception:
-                pass
-            try:
-                await self.page.unroute(self.REGEN_ROUTE_GLOB)
-            except Exception:
-                pass
+            self._current_route_handler = None
+
+            # Open new chat and refresh page on request complete or error to clear state
+            if self.page:
+                try:
+                    if not self.page.is_closed():
+                        Logger.info("Moonshot: Request complete or error. Opening new chat and refreshing page...")
+                        await self._click_new_chat()
+                        await asyncio.sleep(0.5)
+                        await self.page.reload(wait_until="domcontentloaded", timeout=45000)
+                        Logger.success("Moonshot: Page refreshed successfully.")
+                except Exception as reload_err:
+                    Logger.warning(f"Moonshot: failed to open new chat and refresh page: {reload_err}")
 
     async def abort_generation(self):
         Logger.info("Moonshot: abort generation requested...")

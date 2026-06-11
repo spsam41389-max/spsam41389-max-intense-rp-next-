@@ -88,3 +88,7 @@ Based on the latest survey results, a majority vote favored creating a community
 Welcome to the new News and Changelog page! :material-newspaper:
 
 I've set up this place to keep everyone updated on the latest developments, features, and improvements in IntenseRP Next. Whenever there's a new update or important news, you'll find it here first. Make sure to check back regularly to stay in the loop with all the changes coming your way!
+
+
+---
+

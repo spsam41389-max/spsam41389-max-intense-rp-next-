@@ -1,0 +1,516 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>DeepLore Vault Relationship Graph</title>
+    <!-- Import Outfit font & FontAwesome for modern UI icons -->
+    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <!-- Import Vis-Network CDN -->
+    <script type="text/javascript" src="https://unpkg.com/vis-network/standalone/umd/vis-network.min.js"></script>
+    
+    <style>
+        * {
+            box-sizing: border-box;
+            font-family: 'Outfit', sans-serif;
+            margin: 0;
+            padding: 0;
+        }
+        body {
+            background-color: #1a1a1a;
+            color: #f1f1f1;
+            width: 100vw;
+            height: 100vh;
+            overflow: hidden;
+            display: flex;
+        }
+        
+        /* Layout */
+        #sidebar {
+            width: 320px;
+            background: #212121;
+            border-right: 1px solid rgba(255, 255, 255, 0.08);
+            padding: 20px;
+            display: flex;
+            flex-direction: column;
+            gap: 20px;
+            z-index: 10;
+            overflow-y: auto;
+        }
+        #graph-container {
+            flex: 1;
+            height: 100vh;
+            position: relative;
+        }
+        #network-canvas {
+            width: 100%;
+            height: 100%;
+        }
+
+        /* Sidebar Elements */
+        h2 {
+            font-size: 1.4rem;
+            font-weight: 600;
+            color: #60a5fa;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+        .section-title {
+            font-size: 0.85rem;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+            color: #3b82f6;
+            margin-top: 10px;
+            font-weight: 700;
+        }
+        .form-group {
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+        }
+        label {
+            font-size: 0.85rem;
+            color: #9ca3af;
+        }
+        .control-input, .control-select {
+            background: #262626;
+            border: 1px solid #333333;
+            color: #fff;
+            padding: 10px 12px;
+            border-radius: 8px;
+            font-size: 0.9rem;
+            outline: none;
+            transition: border-color 0.2s;
+            width: 100%;
+        }
+        .control-input:focus, .control-select:focus {
+            border-color: #3b82f6;
+        }
+        
+        /* Toolbar Buttons */
+        .btn-group {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 10px;
+        }
+        .btn {
+            background: #252538;
+            color: #fff;
+            border: 1px solid rgba(255, 255, 255, 0.08);
+            padding: 8px 12px;
+            border-radius: 6px;
+            font-size: 0.85rem;
+            cursor: pointer;
+            transition: all 0.2s;
+            font-weight: 500;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 6px;
+        }
+        .btn:hover {
+            background: #3b3b54;
+            border-color: rgba(255, 255, 255, 0.15);
+        }
+        .btn-primary {
+            background: #2563eb;
+            border-color: #3b82f6;
+        }
+        .btn-primary:hover {
+            background: #3b82f6;
+        }
+
+        /* Node Details Panel (Glassmorphism card absolute in canvas) */
+        #details-panel {
+            position: absolute;
+            bottom: 25px;
+            right: 25px;
+            width: 350px;
+            background: #2a2a2a;
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            border-radius: 12px;
+            padding: 20px;
+            box-shadow: 0 10px 25px rgba(0,0,0,0.5);
+            display: none;
+            flex-direction: column;
+            gap: 12px;
+            z-index: 5;
+        }
+        .details-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-start;
+        }
+        .details-title {
+            font-size: 1.15rem;
+            font-weight: 600;
+            color: #fff;
+        }
+        .badge {
+            font-size: 0.75rem;
+            padding: 3px 8px;
+            border-radius: 9999px;
+            font-weight: 600;
+            text-transform: uppercase;
+        }
+        .badge-constant { background: rgba(251, 140, 0, 0.2); color: #fb8c00; }
+        .badge-seed { background: rgba(33, 150, 243, 0.2); color: #2196f3; }
+        .badge-bootstrap { background: rgba(156, 39, 176, 0.2); color: #9c27b0; }
+        .badge-regular { background: rgba(76, 175, 80, 0.2); color: #4caf50; }
+        
+        .details-meta {
+            font-size: 0.85rem;
+            color: #9ca3af;
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+            border-bottom: 1px solid rgba(255,255,255,0.06);
+            padding-bottom: 8px;
+        }
+        .details-content {
+            font-size: 0.9rem;
+            line-height: 1.4;
+            max-height: 150px;
+            overflow-y: auto;
+            color: #d1d5db;
+            white-space: pre-wrap;
+        }
+
+        /* Legend */
+        .legend {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+            background: #262626;
+            padding: 12px;
+            border-radius: 8px;
+            border: 1px solid rgba(255,255,255,0.04);
+        }
+        .legend-item {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            font-size: 0.85rem;
+        }
+        .legend-color-dot {
+            width: 12px;
+            height: 12px;
+            border-radius: 50%;
+        }
+        .legend-color-line {
+            width: 20px;
+            height: 3px;
+            border-radius: 2px;
+        }
+
+        /* Loading Spinner */
+        #loader {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 15px;
+            z-index: 20;
+        }
+        .spinner {
+            width: 50px;
+            height: 50px;
+            border: 4px solid rgba(59, 130, 246, 0.15);
+            border-top: 4px solid #3b82f6;
+            border-radius: 50%;
+            animation: spin 1s linear infinite;
+        }
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+    </style>
+</head>
+<body>
+
+    <!-- Sidebar controls -->
+    <div id="sidebar">
+        <h2><i class="fa-solid fa-brain"></i> DeepLore Graph</h2>
+        
+        <div class="section-title">Controls</div>
+        <div class="form-group">
+            <label for="search-input">Search Notes</label>
+            <input type="text" id="search-input" class="control-input" placeholder="Type title or keys...">
+        </div>
+        
+        <div class="form-group">
+            <label for="type-filter">Filter by Type</label>
+            <select id="type-filter" class="control-select">
+                <option value="all">All Types</option>
+                <option value="regular">Regular</option>
+                <option value="constant">Constant</option>
+                <option value="seed">Seed</option>
+                <option value="bootstrap">Bootstrap</option>
+            </select>
+        </div>
+
+        <div class="form-group">
+            <label for="color-mode">Color Nodes By</label>
+            <select id="color-mode" class="control-select">
+                <option value="type">Node Type</option>
+                <option value="priority">Priority</option>
+                <option value="connections">Connections count</option>
+            </select>
+        </div>
+
+        <div class="btn-group">
+            <button class="btn btn-primary" onclick="fitView()"><i class="fa-solid fa-expand"></i> Fit</button>
+            <button class="btn" onclick="fetchAndRender()"><i class="fa-solid fa-rotate"></i> Refresh</button>
+        </div>
+
+        <div class="section-title">Legend</div>
+        <div class="legend">
+            <div class="legend-item"><span class="legend-color-dot" style="background: #fb8c00;"></span> Constant</div>
+            <div class="legend-item"><span class="legend-color-dot" style="background: #2196f3;"></span> Seed</div>
+            <div class="legend-item"><span class="legend-color-dot" style="background: #9c27b0;"></span> Bootstrap</div>
+            <div class="legend-item"><span class="legend-color-dot" style="background: #4caf50;"></span> Regular</div>
+            <div class="legend-item"><span class="legend-color-line" style="background: #60a5fa;"></span> Link Link</div>
+            <div class="legend-item"><span class="legend-color-line" style="background: #10b981; border-top: 2px dashed #10b981; height:0;"></span> Requires</div>
+            <div class="legend-item"><span class="legend-color-line" style="background: #ef4444; border-top: 2px dashed #ef4444; height:0;"></span> Excludes</div>
+            <div class="legend-item"><span class="legend-color-line" style="background: #f59e0b; border-top: 2px dashed #f59e0b; height:0;"></span> Cascade</div>
+        </div>
+    </div>
+
+    <!-- Canvas area -->
+    <div id="graph-container">
+        <div id="loader">
+            <div class="spinner"></div>
+            <div>Loading Vault Relationship Index...</div>
+        </div>
+        <div id="network-canvas"></div>
+        
+        <!-- Hover / Click detail card -->
+        <div id="details-panel">
+            <div class="details-header">
+                <div class="details-title" id="node-title">Note Title</div>
+                <span class="badge" id="node-badge">Type</span>
+            </div>
+            <div class="details-meta">
+                <span id="node-keys">Keys: </span>
+                <span id="node-priority">Priority: </span>
+                <span id="node-tokens">Tokens: </span>
+            </div>
+            <div class="details-content" id="node-content">Note Content...</div>
+            <button class="btn" style="width:100%; margin-top:8px;" onclick="closeDetails()">Close</button>
+        </div>
+    </div>
+
+    <script type="text/javascript">
+        let network = null;
+        let allNodes = [];
+        let allEdges = [];
+        let nodesDataset = null;
+        let edgesDataset = null;
+
+        // Custom styling palettes
+        const nodeColorsPalette = {
+            constant: '#fb8c00',
+            seed: '#2196f3',
+            bootstrap: '#9c27b0',
+            regular: '#4caf50'
+        };
+
+        const edgeColorsPalette = {
+            link: '#60a5fa',
+            requires: '#10b981',
+            excludes: '#ef4444',
+            cascade: '#f59e0b'
+        };
+
+        // Fetch data and build network
+        async function fetchAndRender() {
+            document.getElementById('loader').style.display = 'flex';
+            closeDetails();
+            try {
+                const res = await fetch('/deeplore/graph/data');
+                const data = await res.json();
+                
+                allNodes = data.nodes || [];
+                allEdges = data.edges || [];
+                
+                renderGraph();
+            } catch (err) {
+                console.error("Failed to load graph data:", err);
+                alert("Failed to load graph data. Make sure IntenseRP server is running.");
+            } finally {
+                document.getElementById('loader').style.display = 'none';
+            }
+        }
+
+        function renderGraph() {
+            const searchVal = document.getElementById('search-input').value.toLowerCase();
+            const typeFilter = document.getElementById('type-filter').value;
+            const colorMode = document.getElementById('color-mode').value;
+
+            // Apply Filters and custom color logic
+            const filteredNodes = allNodes.filter(node => {
+                const matchesSearch = node.title.toLowerCase().includes(searchVal) || 
+                                     (node.keys && node.keys.some(k => k.toLowerCase().includes(searchVal)));
+                const matchesType = typeFilter === 'all' || node.type === typeFilter;
+                return matchesSearch && matchesType;
+            }).map(node => {
+                // Calculate colors dynamically
+                let color = nodeColorsPalette[node.type];
+                
+                if (colorMode === 'priority') {
+                    // Warmer = Higher Priority (lower number is higher priority)
+                    const p = node.priority || 100;
+                    if (p <= 20) color = '#ef4444';
+                    else if (p <= 50) color = '#f97316';
+                    else if (p <= 80) color = '#eab308';
+                    else color = '#3b82f6';
+                } else if (colorMode === 'connections') {
+                    // Count how many edges touch this node
+                    const connCount = allEdges.filter(e => e.from === node.id || e.to === node.id).length;
+                    if (connCount >= 10) color = '#ef4444';
+                    else if (connCount >= 5) color = '#f97316';
+                    else if (connCount >= 2) color = '#eab308';
+                    else color = '#3b82f6';
+                }
+
+                // Determine Size based on degree
+                const degree = allEdges.filter(e => e.from === node.id || e.to === node.id).length;
+                const size = 15 + Math.min(15, degree * 1.5);
+
+                return {
+                    id: node.id,
+                    label: node.title,
+                    shape: 'dot',
+                    size: size,
+                    color: {
+                        background: color,
+                        border: '#ffffff',
+                        highlight: {
+                            background: '#ffffff',
+                            border: color
+                        }
+                    },
+                    font: {
+                        color: '#e0e0ea',
+                        size: 13,
+                        face: 'Outfit'
+                    },
+                    borderWidth: 2,
+                    rawData: node
+                };
+            });
+
+            // Filter edges to only include nodes currently visible
+            const visibleNodeIds = new Set(filteredNodes.map(n => n.id));
+            const filteredEdges = allEdges.filter(edge => {
+                return visibleNodeIds.has(edge.from) && visibleNodeIds.has(edge.to);
+            }).map(edge => {
+                // Formatting styles
+                const color = edgeColorsPalette[edge.type] || '#60a5fa';
+                const isDashed = edge.type === 'excludes' || edge.type === 'cascade' || edge.type === 'requires';
+                
+                return {
+                    from: edge.from,
+                    to: edge.to,
+                    color: {
+                        color: color,
+                        highlight: '#ffffff',
+                        hover: '#ffffff'
+                    },
+                    dashes: isDashed,
+                    width: edge.type === 'requires' ? 3 : 1.5,
+                    arrows: {
+                        to: { enabled: edge.type !== 'link', scaleFactor: 0.8 }
+                    }
+                };
+            });
+
+            // Set up Vis Network Datasets
+            nodesDataset = new vis.DataSet(filteredNodes);
+            edgesDataset = new vis.DataSet(filteredEdges);
+
+            const container = document.getElementById('network-canvas');
+            const data = {
+                nodes: nodesDataset,
+                edges: edgesDataset
+            };
+
+            const options = {
+                physics: {
+                    solver: 'forceAtlas2Based',
+                    forceAtlas2Based: {
+                        gravitationalConstant: -50,
+                        centralGravity: 0.01,
+                        springLength: 100,
+                        springConstant: 0.08,
+                        damping: 0.4
+                    },
+                    stabilization: {
+                        enabled: true,
+                        iterations: 150
+                    }
+                },
+                interaction: {
+                    hover: true,
+                    dragNodes: true,
+                    dragView: true,
+                    zoomView: true
+                }
+            };
+
+            network = new vis.Network(container, data, options);
+
+            // Click node event handler -> show details panel
+            network.on("click", function (params) {
+                if (params.nodes.length > 0) {
+                    const nodeId = params.nodes[0];
+                    const clickedNode = nodesDataset.get(nodeId);
+                    if (clickedNode && clickedNode.rawData) {
+                        showDetails(clickedNode.rawData);
+                    }
+                } else {
+                    closeDetails();
+                }
+            });
+        }
+
+        function showDetails(node) {
+            document.getElementById('node-title').innerText = node.title;
+            
+            // Setup badge class and text
+            const badge = document.getElementById('node-badge');
+            badge.innerText = node.type;
+            badge.className = `badge badge-${node.type}`;
+            
+            document.getElementById('node-keys').innerHTML = `<strong>Keys:</strong> ${node.keys ? node.keys.join(', ') : 'None'}`;
+            document.getElementById('node-priority').innerHTML = `<strong>Priority:</strong> ${node.priority}`;
+            document.getElementById('node-tokens').innerHTML = `<strong>Tokens:</strong> ~${node.tokenEstimate}`;
+            document.getElementById('node-content').innerText = node.content;
+            
+            document.getElementById('details-panel').style.display = 'flex';
+        }
+
+        function closeDetails() {
+            document.getElementById('details-panel').style.display = 'none';
+        }
+
+        function fitView() {
+            if (network) {
+                network.fit({ animation: true });
+            }
+        }
+
+        // Setup filter listeners
+        document.getElementById('search-input').addEventListener('input', renderGraph);
+        document.getElementById('type-filter').addEventListener('change', renderGraph);
+        document.getElementById('color-mode').addEventListener('change', renderGraph);
+
+        // Initial fetch
+        fetchAndRender();
+    </script>
+</body>
+</html>

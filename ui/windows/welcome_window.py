@@ -282,8 +282,12 @@ class WelcomeWindow(QDialog):
 
         provider = DriverProvider.from_setting(state.provider)
         behavior_key = WelcomeWindow._behavior_category_for_provider(provider)
-        state.enable_reasoning = bool(config.get_setting(behavior_key, "enable_deepthink"))
-        state.send_reasoning = bool(config.get_setting(behavior_key, "send_deepthink"))
+        if behavior_key == "grok_behavior":
+            state.enable_reasoning = bool(config.get_setting(behavior_key, "enable_thinking"))
+            state.send_reasoning = bool(config.get_setting(behavior_key, "send_thinking"))
+        else:
+            state.enable_reasoning = bool(config.get_setting(behavior_key, "enable_deepthink"))
+            state.send_reasoning = bool(config.get_setting(behavior_key, "send_deepthink"))
         state.enable_search = bool(config.get_setting(behavior_key, "enable_search"))
 
         # API keys (best-effort read the first one for display)
@@ -665,6 +669,8 @@ class WelcomeWindow(QDialog):
                 desc = "Email-code login. Persistent Sessions are strongly recommended."
             elif provider == "Google AI Studio":
                 desc = "Google login with AI Studio models. Persistent sessions recommended."
+            elif provider == "Grok":
+                desc = "xAI Grok driver. Sign in with X (SSO) required. Persistent Sessions recommended."
 
             icon_file = PROVIDER_ICON_MAP.get(provider)
             card = ProviderChoiceCard(provider, desc, icon_file, parent=frame)
@@ -1003,6 +1009,8 @@ class WelcomeWindow(QDialog):
             return "perplexity_behavior"
         if provider == DriverProvider.AI_STUDIO:
             return "aistudio_behavior"
+        if provider == DriverProvider.GROK:
+            return "grok_behavior"
         return "deepseek_behavior"
 
     def _resize_to_at_least(self, width: int, height: int) -> None:
@@ -1043,6 +1051,7 @@ class WelcomeWindow(QDialog):
             DriverProvider.QWEN_LM,
             DriverProvider.PERPLEXITY,
             DriverProvider.AI_STUDIO,
+            DriverProvider.GROK,
         }
 
     def _sync_provider_dependent_ui(self) -> None:
@@ -1070,6 +1079,11 @@ class WelcomeWindow(QDialog):
             self._account_info.setText(
                 "Google AI Studio can attempt Auto Login through the Google sign-in flow, but Persistent "
                 "Sessions are strongly recommended because Google may still ask for manual confirmation."
+            )
+        elif provider == DriverProvider.GROK:
+            self._account_info.setText(
+                "Grok uses X account credentials for login. Auto Login mostly relies on Persistent "
+                "Sessions. If no saved session is available, please login manually in the browser."
             )
         else:
             self._account_info.setText(
@@ -1110,6 +1124,7 @@ class WelcomeWindow(QDialog):
             DriverProvider.QWEN_LM,
             DriverProvider.PERPLEXITY,
             DriverProvider.AI_STUDIO,
+            DriverProvider.GROK,
         }:
             self._enable_reasoning_row.label.setText("Enable Thinking")
             self._send_reasoning_row.label.setText("Send Thinking")
@@ -1365,8 +1380,12 @@ class WelcomeWindow(QDialog):
 
         provider_enum = DriverProvider.from_setting(provider)
         behavior_key = self._behavior_category_for_provider(provider_enum)
-        cfg.set_setting(behavior_key, "enable_deepthink", bool(self._state.enable_reasoning))
-        cfg.set_setting(behavior_key, "send_deepthink", bool(self._state.send_reasoning))
+        if behavior_key == "grok_behavior":
+            cfg.set_setting(behavior_key, "enable_thinking", bool(self._state.enable_reasoning))
+            cfg.set_setting(behavior_key, "send_thinking", bool(self._state.send_reasoning))
+        else:
+            cfg.set_setting(behavior_key, "enable_deepthink", bool(self._state.enable_reasoning))
+            cfg.set_setting(behavior_key, "send_deepthink", bool(self._state.send_reasoning))
         cfg.set_setting(behavior_key, "enable_search", bool(self._state.enable_search))
 
         # Credential Manager (first-run helper)
@@ -1377,6 +1396,7 @@ class WelcomeWindow(QDialog):
             DriverProvider.QWEN_LM,
             DriverProvider.PERPLEXITY,
             DriverProvider.AI_STUDIO,
+            DriverProvider.GROK,
         }
         should_write_identity = bool(supports_auto_login and self._state.auto_login)
         if should_write_identity:

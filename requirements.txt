@@ -72,3 +72,15 @@ winrt-Windows.Foundation==3.2.1; sys_platform == "win32"
 winrt-Windows.Foundation.Collections==3.2.1; sys_platform == "win32"
 winrt-Windows.UI.Notifications==3.2.1; sys_platform == "win32"
 zensical==0.0.33
+pytesseract
+Pillow
+face_recognition
+ultralytics
+imagehash
+transformers
+einops
+sentence-transformers
+faiss-cpu
+deepface
+mediapipe
+easyocr

@@ -139,55 +139,118 @@ Alright, the fun part!
 
 ---
 
-## :material-power-plug: Step 4: Connect SillyTavern
+## :material-power-plug: Step 4: Connect Your Client
 
-Now let's hook up SillyTavern to use IntenseRP as its backend.
+Now let's hook up your favorite frontend to use IntenseRP as its backend.
 
-### :material-numeric-1-circle: Open API Connections
+=== ":material-chat: SillyTavern"
 
-Click the :material-power-plug: **API** button in SillyTavern's top bar.
+    ### :material-numeric-1-circle: Open API Connections
+    
+    Click the :material-power-plug: **API** button in SillyTavern's top bar.
+    
+    ![SillyTavern API Button](pics/getting-started/connections.png)
+    
+    ### :material-numeric-2-circle: Pick the Right Settings
+    
+    | Setting | What to Choose |
+    |---------|---------------|
+    | **API Type** | :material-chat-processing: Chat Completion |
+    | **Chat Completion Source** | :material-tune: Custom (OpenAI-compatible) |
+    
+    ### :material-numeric-3-circle: Enter the Endpoint
+    
+    | Field | Value |
+    |-------|-------|
+    | :material-web: **Custom Endpoint** | `http://127.0.0.1:7777/v1` |
+    | :material-key: **API Key** | Leave blank |
+    | :material-robot: **Model** | `deepseek-*` / `glm-*` / `moonshot-*` / `qwen-*` / `perplexity-*` / `aistudio-*` |
+    
+    !!! note
+        Use the model ID that matches your active provider:
+    
+        - DeepSeek -> `deepseek-auto`
+        - GLM Chat -> `glm-auto`
+        - Moonshot -> `moonshot-auto`
+        - QwenLM -> `qwen-auto`
+        - Perplexity -> `perplexity-auto`
+        - Google AI Studio -> `aistudio-auto`
+    
+    !!! info "Model IDs"
+        The `*-auto` model is the default and respects your IntenseRP settings for the active provider.
+    
+        There are also `*-chat` and `*-reasoner` variants.
+        For the full list, see [:material-lan: Network & API](features/network-api.md).
+    
+    ![SillyTavern Endpoint Settings](pics/getting-started/preview_of_settings.png)
+    
+    ### :material-numeric-4-circle: Connect!
+    
+    Click :material-connection: **Connect** and look for the green indicator.
+    
+    !!! success ":material-party-popper: You Did It!"
+        Start a chat and enjoy free LLM completions!
 
-![SillyTavern API Button](pics/getting-started/connections.png)
+=== "Janitor AI"
 
-### :material-numeric-2-circle: Pick the Right Settings
+    ### :material-numeric-1-circle: Open API Settings
+    
+    Open the **API Settings** in a chat window.
+    
+    ### :material-numeric-2-circle: Pick the Right Settings
+    
+    Select **OpenAI** as your provider type, and choose **Custom OpenAI Reverse Proxy**.
+    
+    ### :material-numeric-3-circle: Enter the Endpoint
+    
+    | Field | Value |
+    |-------|-------|
+    | **Reverse Proxy URL** | `http://127.0.0.1:7777/v1` |
+    | **OpenAI Key** | `sk-any-random-key` (can be anything) |
+    | **Model** | Type in the model ID matching your active provider (e.g. `deepseek-auto`, `glm-auto`, `moonshot-auto`, `qwen-auto`, `perplexity-auto`, `aistudio-auto`). |
+    
+    ### :material-numeric-4-circle: Connect!
+    
+    Save settings and check the connection. 
+    
+    !!! success ":material-party-popper: You Did It!"
+        Start chatting with your character!
 
-| Setting | What to Choose |
-|---------|---------------|
-| **API Type** | :material-chat-processing: Chat Completion |
-| **Chat Completion Source** | :material-tune: Custom (OpenAI-compatible) |
+=== "Chub AI"
 
-### :material-numeric-3-circle: Enter the Endpoint
+    ### :material-numeric-1-circle: Open API Config
+    
+    Go to **API Configuration** in the left sidebar or top menu.
+    
+    ### :material-numeric-2-circle: Pick the Right Settings
+    
+    Select **OpenAI Custom Endpoint** (or similar compatible option).
+    
+    ### :material-numeric-3-circle: Enter the Endpoint
+    
+    | Field | Value |
+    |-------|-------|
+    | **API URL** | `http://127.0.0.1:7777/v1` |
+    | **API Key** | Any dummy key, or leave blank if allowed |
+    | **Model** | Custom model matching your active provider (e.g. `deepseek-auto`) |
+    
+    ### :material-numeric-4-circle: Connect!
+    
+    Save changes and ensure the connection passes.
+    
+    !!! success ":material-party-popper: You Did It!"
+        Enjoy the integration!
 
-| Field | Value |
-|-------|-------|
-| :material-web: **Custom Endpoint** | `http://127.0.0.1:7777/v1` |
-| :material-key: **API Key** | Leave blank |
-| :material-robot: **Model** | `deepseek-*` / `glm-*` / `moonshot-*` / `qwen-*` / `perplexity-*` / `aistudio-*` |
+### :material-bridge: How the Integration Works
 
-!!! note
-    Use the model ID that matches your active provider:
+IntenseRP Next acts as an **API Bridge** (or Reverse Proxy) between your chat frontend and the provider's web interface. 
 
-    - DeepSeek -> `deepseek-auto`
-    - GLM Chat -> `glm-auto`
-    - Moonshot -> `moonshot-auto`
-    - QwenLM -> `qwen-auto`
-    - Perplexity -> `perplexity-auto`
-    - Google AI Studio -> `aistudio-auto`
+When you connect Janitor AI, Chub AI, or SillyTavern to `http://127.0.0.1:7777/v1`:
+1. The frontend thinks it is talking to the official OpenAI API and formats your chat history into standard API payloads.
+2. IntenseRP intercepts this payload locally on your machine.
+3. It formats the prompt using your selected template, sends it to the active provider's browser tab using Playwright, and streams the web UI response back to the frontend in a format it understands.
 
-!!! info "Model IDs"
-    The `*-auto` model is the default and respects your IntenseRP settings for the active provider.
-
-    There are also `*-chat` and `*-reasoner` variants.
-    For the full list, see [:material-lan: Network & API](features/network-api.md).
-
-![SillyTavern Endpoint Settings](pics/getting-started/preview_of_settings.png)
-
-### :material-numeric-4-circle: Connect!
-
-Click :material-connection: **Connect** and look for the green indicator.
-
-!!! success ":material-party-popper: You Did It!"
-    Start a chat and enjoy free LLM completions!
+This is why you use a "Custom OpenAI Endpoint"—IntenseRP translates the OpenAI language into web-browser actions dynamically.
 
 ---
 
@@ -296,3 +359,7 @@ If you want IntenseRP to try the edit + continue workaround:
     [:material-arrow-right: Migrate](migration.md)
 
 </div>
+
+
+---
+

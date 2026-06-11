@@ -118,8 +118,7 @@ class ConfigManager:
     def _init_default_settings(self):
         self.settings = {}
         for category in SCHEMA:
-            if category.key not in self.settings:
-                self.settings[category.key] = {}
+            self.settings[category.key] = {}
             for field in self._iter_default_fields(category.fields):
                 self.settings[category.key][field.key] = field.default
         self._ensure_loadouts_store()
@@ -128,7 +127,8 @@ class ConfigManager:
     def _merge_defaults(self):
         updated = False
         for category in SCHEMA:
-            if category.key not in self.settings:
+            existing = self.settings.get(category.key)
+            if not isinstance(existing, dict):
                 self.settings[category.key] = {}
                 updated = True
             for field in self._iter_default_fields(category.fields):
@@ -170,7 +170,10 @@ class ConfigManager:
             Logger.error(f"Error saving settings: {e}")
 
     def get_setting(self, category_key: str, field_key: str) -> Any:
-        return self.settings.get(category_key, {}).get(field_key)
+        cat = self.settings.get(category_key)
+        if isinstance(cat, dict):
+            return cat.get(field_key)
+        return None
 
     def _iter_schema_fields(self, fields):
         for field in fields:
@@ -321,7 +324,10 @@ class ConfigManager:
         return bool(self._runtime_loadouts_by_provider)
 
     def is_loadouts_feature_enabled(self) -> bool:
-        return bool(self.settings.get("experimental", {}).get("enable_loadouts"))
+        cat = self.settings.get("experimental")
+        if isinstance(cat, dict):
+            return bool(cat.get("enable_loadouts"))
+        return False
 
     def get_loadouts_path(self) -> Path:
         return get_loadouts_path()
@@ -506,12 +512,13 @@ class ConfigManager:
         if loadout is None:
             return _MISSING
 
+        ls = loadout.settings if isinstance(getattr(loadout, "settings", None), dict) else {}
         if category_key == "formatting":
-            return loadout.settings.get(field_key, _MISSING)
+            return ls.get(field_key, _MISSING)
 
         behavior_category = get_behavior_category_for_provider(normalized_provider)
         if behavior_category and category_key == behavior_category:
-            return loadout.settings.get(field_key, _MISSING)
+            return ls.get(field_key, _MISSING)
 
         return _MISSING
 

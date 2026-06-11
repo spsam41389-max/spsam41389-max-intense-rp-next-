@@ -96,6 +96,10 @@ class ConsoleWindow(QMainWindow):
         
         if self.config_manager:
             self.apply_settings()
+
+        # Restore recent logs
+        for level, message in Logger.recent_messages():
+            self.append_log(level.value, message)
     
     def _init_ui(self):
         """Initialize the UI components."""

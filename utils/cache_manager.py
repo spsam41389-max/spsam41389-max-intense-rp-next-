@@ -8,6 +8,7 @@ from config.location import get_active_config_dir
 from .logger import Logger
 
 class CacheManager:
+    """Manages file-based caching within the active configuration directory."""
     def __init__(self, cache_dir: Union[str, Path, None] = None):
         if cache_dir is None:
             cache_dir = self._default_cache_dir()
@@ -15,7 +16,7 @@ class CacheManager:
         self.ensure_cache_dir()
 
     def ensure_cache_dir(self):
-        """Creates the cache directory if it does not exist."""
+        """Ensures the cache directory exists, creating it if necessary."""
         try:
             self.cache_dir.mkdir(parents=True, exist_ok=True)
         except Exception as e:
@@ -50,7 +51,7 @@ class CacheManager:
         return path
 
     def get_cache_path(self, filename):
-        """Returns the full path to a cache file."""
+        """Returns the full string path to a specific cache file."""
         return str(self.get_cache_path_obj(str(filename)))
 
     def read_cache(self, filename):

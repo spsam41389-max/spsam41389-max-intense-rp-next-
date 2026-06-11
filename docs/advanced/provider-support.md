@@ -6,7 +6,7 @@ icon: material/cloud
 
 IntenseRP Next v2 is designed to support multiple providers by driving their web apps and intercepting the underlying network requests.
 
-Today, **DeepSeek**, **GLM Chat (Z.ai)**, **Moonshot**, **QwenLM**, **Perplexity**, and **Google AI Studio** are implemented and usable.
+Today, **DeepSeek**, **GLM Chat (Z.ai)**, **Moonshot**, **QwenLM**, **Perplexity**, **Google AI Studio**, and **Grok (xAI)** are registered. Grok is in early/skeleton stage.
 
 Search Older Matching Chats is currently supported on **DeepSeek**, **GLM Chat**, **Moonshot**, and **QwenLM**. **Perplexity** does not support chat reuse yet, and **Google AI Studio** still only has the regular single-slot Reuse Matching Chat flow for now.
 
@@ -69,6 +69,7 @@ Providers are prioritized in this order:
 | **Google AI Studio** | 4 | :material-shield-check:{ style="color: #FFD43B" } **Verification** |
 | **QwenLM** | 5 | :material-shield-check:{ style="color: #FFD43B" } **Stable** |
 | **Perplexity** | 6 | :material-hammer-wrench:{ style="color: #FF922B" } **Driver Implementation** |
+| **Grok (xAI)** | 7 | :material-flask-outline:{ style="color: #B197FC" } **Prototyping / Skeleton** |
 
 !!! note "What 'Verification' means for Moonshot"
     Moonshot is implemented and usable, but this is the first integration pass. Expect selector and stream-shape adjustments as the provider UI evolves.
@@ -121,6 +122,12 @@ Providers are prioritized in this order:
 
     [:arrow_right: Google AI Studio Behavior](../providers/aistudio-behavior.md)
 
+-   :providers-grok: **Grok Behavior**
+
+    Thinking traces (isThinking), DeepSearch, early-stage driver notes.
+
+    [:arrow_right: Grok Behavior](../providers/grok-behavior.md)
+
 -   :material-key: **Login & Sessions**
 
     Auto login and persistent sessions.
@@ -146,3 +153,7 @@ Providers are prioritized in this order:
 ## :material-arrow-left: Back to Advanced
 
 [:material-arrow-left: Advanced](../advanced.md)
+
+
+---
+

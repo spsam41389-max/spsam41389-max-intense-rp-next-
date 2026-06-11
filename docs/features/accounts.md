@@ -214,3 +214,7 @@ These files are encrypted using the same `settings.key` used for your main setti
 [:material-cog: System (config dir, profiles, backups)](system.md)
 
 [:material-bug: Troubleshooting](../hands/troubleshooting.md)
+
+
+---
+

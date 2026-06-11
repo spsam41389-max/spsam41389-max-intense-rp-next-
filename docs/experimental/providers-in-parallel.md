@@ -92,3 +92,7 @@ If you turn **Full Parallelization** on after that, enabled providers can get mo
 - This feature does not rewrite provider behavior logic. It mostly reuses the normal provider drivers and runs more than 1 of them at once.
 
 If you want something stable and lightweight, the normal single-provider mode is still the safer choice.
+
+
+---
+

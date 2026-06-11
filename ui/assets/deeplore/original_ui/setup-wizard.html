@@ -1,0 +1,581 @@
+<!-- DeepLore Enhanced — First-Run Setup Wizard -->
+<div class="dle-wizard">
+
+    <!-- Step indicator -->
+    <nav class="dle-wizard-steps" aria-label="Setup progress">
+        <button class="dle-wizard-step active" data-step="1" aria-current="step">
+            <span class="dle-wizard-step-dot">1</span>
+            <span class="dle-wizard-step-label">Welcome</span>
+        </button>
+        <div class="dle-wizard-step-line"></div>
+        <button class="dle-wizard-step" data-step="2">
+            <span class="dle-wizard-step-dot">2</span>
+            <span class="dle-wizard-step-label">Connection</span>
+        </button>
+        <div class="dle-wizard-step-line"></div>
+        <button class="dle-wizard-step" data-step="3">
+            <span class="dle-wizard-step-dot">3</span>
+            <span class="dle-wizard-step-label">Tags</span>
+        </button>
+        <div class="dle-wizard-step-line"></div>
+        <button class="dle-wizard-step" data-step="4">
+            <span class="dle-wizard-step-dot">4</span>
+            <span class="dle-wizard-step-label">Matching</span>
+        </button>
+        <div class="dle-wizard-step-line"></div>
+        <button class="dle-wizard-step" data-step="5">
+            <span class="dle-wizard-step-dot">5</span>
+            <span class="dle-wizard-step-label">AI</span>
+        </button>
+        <div class="dle-wizard-step-line"></div>
+        <button class="dle-wizard-step" data-step="6">
+            <span class="dle-wizard-step-dot">6</span>
+            <span class="dle-wizard-step-label">Librarian</span>
+        </button>
+        <div class="dle-wizard-step-line"></div>
+        <button class="dle-wizard-step" data-step="7">
+            <span class="dle-wizard-step-dot">7</span>
+            <span class="dle-wizard-step-label">Vault</span>
+        </button>
+        <div class="dle-wizard-step-line"></div>
+        <button class="dle-wizard-step" data-step="8">
+            <span class="dle-wizard-step-dot">8</span>
+            <span class="dle-wizard-step-label">Import</span>
+        </button>
+        <div class="dle-wizard-step-line"></div>
+        <button class="dle-wizard-step" data-step="9">
+            <span class="dle-wizard-step-dot">9</span>
+            <span class="dle-wizard-step-label">Done</span>
+        </button>
+    </nav>
+
+    <!-- Page container -->
+    <div class="dle-wizard-body">
+
+        <!-- ═══ Page 1: Welcome ═══ -->
+        <div class="dle-wizard-page active" data-wizard-page="1">
+            <h2>Welcome to DeepLore</h2>
+            <p class="dle-wizard-subtitle">Your Obsidian vault, connected to SillyTavern.</p>
+
+            <div class="dle-wizard-card">
+                <h3><i class="fa-solid fa-book-open"></i> What is this?</h3>
+                <p>DeepLore connects your Obsidian lore vault to SillyTavern, automatically injecting relevant worldbuilding entries into your roleplay context. Your characters, locations, lore, and rules — pulled in when they matter.</p>
+            </div>
+
+            <div class="dle-wizard-card">
+                <h3><i class="fa-solid fa-gears"></i> How does it work?</h3>
+                <ol>
+                    <li><strong>Keywords</strong> in chat text match against your vault entries</li>
+                    <li><strong>AI refinement</strong> (optional) picks the most relevant matches</li>
+                    <li>Matched entries <strong>are injected</strong> into the AI's context window</li>
+                </ol>
+            </div>
+
+            <p class="dle-wizard-muted">This wizard will walk you through the full setup. You can change everything later in Settings.</p>
+        </div>
+
+        <!-- ═══ Page 2: Vault Connection ═══ -->
+        <div class="dle-wizard-page" data-wizard-page="2">
+            <h2>Vault Connection</h2>
+            <p class="dle-wizard-subtitle">Connect to your Obsidian vault via the <a href="https://github.com/coddingtonbear/obsidian-local-rest-api" target="_blank">Local REST API</a> plugin.</p>
+
+            <div class="dle-wizard-field">
+                <label for="dle-wiz-vault-name">Vault Name</label>
+                <input id="dle-wiz-vault-name" class="text_pole" type="text" value="Primary" placeholder="A friendly label for this vault" />
+            </div>
+            <div class="dle-wizard-field">
+                <label for="dle-wiz-host">Host</label>
+                <input id="dle-wiz-host" class="text_pole" type="text" value="127.0.0.1" placeholder="127.0.0.1" />
+            </div>
+            <div class="dle-wizard-row">
+                <div class="dle-wizard-field" style="flex: 1;">
+                    <label for="dle-wiz-port">Port</label>
+                    <input id="dle-wiz-port" class="text_pole" type="number" value="27123" />
+                </div>
+                <div class="dle-wizard-field" style="flex: 2;">
+                    <label for="dle-wiz-api-key">API Key</label>
+                    <input id="dle-wiz-api-key" class="text_pole" type="password" placeholder="From Obsidian REST API plugin settings" />
+                </div>
+            </div>
+            <div class="dle-wizard-field">
+                <label class="checkbox_label">
+                    <input id="dle-wiz-https" type="checkbox" />
+                    <span>Use HTTPS</span>
+                    <small class="dle-wizard-muted">(port 27124 — see note below)</small>
+                </label>
+                <a id="dle-wiz-trust-cert" href="#" class="dle-wizard-muted" style="font-size: 0.85em; display: none;">
+                    <i class="fa-solid fa-shield-halved"></i> Trust Certificate (open in new tab)
+                </a>
+                <p class="dle-wizard-muted" style="font-size: 0.85em; margin-top: 4px;">
+                    <i class="fa-solid fa-circle-info"></i> <strong>HTTP is recommended.</strong> HTTPS requires trusting a self-signed certificate, which DLE does not provide support for. If you need HTTPS, see the
+                    <a href="https://github.com/coddingtonbear/obsidian-web/wiki/How-do-I-get-my-browser-trust-my-Obsidian-Local-REST-API-certificate%3F" target="_blank" rel="noopener">Local REST API author's guide</a>.
+                </p>
+            </div>
+
+            <button id="dle-wiz-test-conn" class="menu_button dle-wizard-action-btn">
+                <i class="fa-solid fa-plug"></i> Test Connection
+            </button>
+
+            <!-- Connection result banner -->
+            <div id="dle-wiz-conn-result" class="dle-wizard-result-banner" style="display: none;"></div>
+
+            <p class="dle-wizard-muted dle-wizard-wiki-link">
+                <a href="https://github.com/pixelnull/sillytavern-DeepLore-Enhanced/wiki/Installation" target="_blank" rel="noopener"><i class="fa-solid fa-book"></i> Installation guide</a>
+            </p>
+
+            <!-- Demo vault callout -->
+            <div class="dle-wizard-card dle-wizard-demo-callout">
+                <h3><i class="fa-solid fa-flask"></i> New to DeepLore? Try the demo vault</h3>
+                <p>257 pre-built entries — the fantasy city of <strong>Duskfrost</strong>. Characters, locations, lore, factions, species, and more. Perfect for exploring DLE before building your own vault.</p>
+                <button id="dle-wiz-demo-toggle" class="menu_button menu_button_icon">
+                    <i class="fa-solid fa-folder-open"></i> Show me how
+                </button>
+                <div id="dle-wiz-demo-instructions" style="display: none;">
+                    <ol>
+                        <li>In Obsidian, click the vault icon (bottom-left) → <strong>Open folder as vault</strong></li>
+                        <li>Navigate to the <code>test-vault</code> folder inside the DLE extension directory:
+                            <div class="dle-wizard-demo-path-row">
+                                <code id="dle-wiz-demo-path" class="dle-wizard-demo-path"></code>
+                                <button id="dle-wiz-demo-copy" class="menu_button menu_button_icon dle-wizard-demo-copy" title="Copy path">
+                                    <i class="fa-solid fa-copy"></i>
+                                </button>
+                            </div>
+                        </li>
+                        <li>Install &amp; enable the <strong>Local REST API</strong> community plugin in the demo vault</li>
+                        <li>Set an API key in the plugin settings, then come back here</li>
+                    </ol>
+                    <button id="dle-wiz-demo-autofill" class="menu_button dle-wizard-action-btn">
+                        <i class="fa-solid fa-wand-magic-sparkles"></i> Auto-fill connection for demo vault
+                    </button>
+                </div>
+            </div>
+        </div>
+
+        <!-- ═══ Page 3: Tags & Search Mode ═══ -->
+        <div class="dle-wizard-page" data-wizard-page="3">
+            <h2>Tags &amp; Search Mode</h2>
+            <p class="dle-wizard-subtitle">Configure which Obsidian notes become lorebook entries and how they're matched.</p>
+
+            <div class="dle-wizard-field">
+                <label for="dle-wiz-lorebook-tag">Lorebook Tag</label>
+                <span class="dle-wizard-field-hint">Obsidian notes with this tag become lorebook entries</span>
+                <input id="dle-wiz-lorebook-tag" class="text_pole" type="text" value="lorebook" />
+            </div>
+
+            <div class="dle-wizard-field">
+                <label for="dle-wiz-constant-tag">Constant Tag</label>
+                <span class="dle-wizard-field-hint">Always-inject entries (e.g. world rules, system lore)</span>
+                <input id="dle-wiz-constant-tag" class="text_pole" type="text" value="lorebook-always" />
+            </div>
+
+            <div class="dle-wizard-field">
+                <label for="dle-wiz-seed-tag">Seed Tag</label>
+                <span class="dle-wizard-field-hint">Content sent to AI search as story context on new chats</span>
+                <input id="dle-wiz-seed-tag" class="text_pole" type="text" value="lorebook-seed" />
+            </div>
+
+            <div class="dle-wizard-field">
+                <label for="dle-wiz-bootstrap-tag">Bootstrap Tag</label>
+                <span class="dle-wizard-field-hint">Force-inject entries when chat is short (first few messages)</span>
+                <input id="dle-wiz-bootstrap-tag" class="text_pole" type="text" value="lorebook-bootstrap" />
+            </div>
+
+            <hr class="dle-wizard-divider" />
+
+            <div class="dle-wizard-field">
+                <label>Search Mode</label>
+                <div class="dle-wizard-radio-group">
+                    <label class="dle-wizard-radio">
+                        <input type="radio" name="dle-wiz-search-mode" value="keywords" checked />
+                        <div>
+                            <strong>Keywords Only</strong>
+                            <span class="dle-wizard-field-hint">Fast and free — matches by keyword triggers in your entries.</span>
+                        </div>
+                    </label>
+                    <label class="dle-wizard-radio">
+                        <input type="radio" name="dle-wiz-search-mode" value="two-stage" />
+                        <div>
+                            <strong>Two-Stage</strong> <span class="dle-wizard-badge-rec">Recommended</span>
+                            <span class="dle-wizard-field-hint">Keywords pre-filter, then AI picks the best matches. Best balance.</span>
+                        </div>
+                    </label>
+                    <label class="dle-wizard-radio">
+                        <input type="radio" name="dle-wiz-search-mode" value="ai-only" />
+                        <div>
+                            <strong>AI Only</strong>
+                            <span class="dle-wizard-field-hint">Full semantic search — AI sees entire vault manifest. Higher cost, no keywords needed.</span>
+                        </div>
+                    </label>
+                </div>
+            </div>
+
+            <p class="dle-wizard-muted dle-wizard-wiki-link">
+                <a href="https://github.com/pixelnull/sillytavern-DeepLore-Enhanced/wiki/Writing-Vault-Entries" target="_blank" rel="noopener"><i class="fa-solid fa-book"></i> How to write vault entries</a>
+            </p>
+        </div>
+
+        <!-- ═══ Page 4: Matching Configuration ═══ -->
+        <div class="dle-wizard-page" data-wizard-page="4">
+            <h2>Matching Configuration</h2>
+            <p class="dle-wizard-subtitle">How many entries to scan and inject. Pick a preset or customize.</p>
+
+            <div class="dle-wizard-field">
+                <label>Vault Size Preset</label>
+                <div class="dle-wizard-preset-group">
+                    <button class="dle-wizard-preset" data-preset="small">
+                        <i class="fa-solid fa-seedling"></i>
+                        <strong>Small</strong>
+                        <span>&lt; 50 entries</span>
+                    </button>
+                    <button class="dle-wizard-preset active" data-preset="medium">
+                        <i class="fa-solid fa-tree"></i>
+                        <strong>Medium</strong>
+                        <span>50–200 entries</span>
+                    </button>
+                    <button class="dle-wizard-preset" data-preset="large">
+                        <i class="fa-solid fa-mountain"></i>
+                        <strong>Large</strong>
+                        <span>200+ entries</span>
+                    </button>
+                </div>
+                <div id="dle-wiz-preset-badge" class="dle-wizard-confirm-badge">
+                    <i class="fa-solid fa-check"></i> Configured for Medium vault
+                </div>
+            </div>
+
+            <div class="dle-wizard-row dle-wizard-row-3">
+                <div class="dle-wizard-field">
+                    <label for="dle-wiz-scan-depth">Scan Depth</label>
+                    <span class="dle-wizard-field-hint">Chat messages to scan for keywords</span>
+                    <input id="dle-wiz-scan-depth" class="text_pole" type="number" value="6" min="1" max="100" />
+                </div>
+                <div class="dle-wizard-field">
+                    <label for="dle-wiz-max-entries">Max Entries</label>
+                    <span class="dle-wizard-field-hint">Maximum entries to inject per message</span>
+                    <input id="dle-wiz-max-entries" class="text_pole" type="number" value="15" min="1" max="100" />
+                    <label class="checkbox_label dle-wizard-checkbox-inline">
+                        <input id="dle-wiz-unlimited-entries" type="checkbox" class="checkbox" />
+                        <span>Unlimited</span>
+                    </label>
+                </div>
+                <div class="dle-wizard-field">
+                    <label for="dle-wiz-budget">Token Budget</label>
+                    <span class="dle-wizard-field-hint">Max tokens for injected lore</span>
+                    <input id="dle-wiz-budget" class="text_pole" type="number" value="3072" min="100" max="100000" />
+                    <label class="checkbox_label dle-wizard-checkbox-inline">
+                        <input id="dle-wiz-unlimited-budget" type="checkbox" class="checkbox" />
+                        <span>Unlimited</span>
+                    </label>
+                </div>
+            </div>
+
+            <label class="checkbox_label dle-wizard-checkbox">
+                <input id="dle-wiz-fuzzy" type="checkbox" class="checkbox" />
+                <span>Enable fuzzy search</span>
+            </label>
+            <span class="dle-wizard-field-hint" style="margin-left: 24px;">Supplements keyword matching with ranked relevance scoring. Catches partial matches.</span>
+        </div>
+
+        <!-- ═══ Page 5: AI Search Setup ═══ -->
+        <div class="dle-wizard-page" data-wizard-page="5">
+            <h2>AI Search Setup</h2>
+            <p class="dle-wizard-subtitle">Configure how DLE connects to an AI for entry selection.</p>
+
+            <div class="dle-wizard-field">
+                <label>Connection Mode</label>
+                <div class="dle-wizard-radio-group">
+                    <label class="dle-wizard-radio">
+                        <input type="radio" name="dle-wiz-ai-mode" value="profile" checked />
+                        <div>
+                            <strong>SillyTavern Connection Profile</strong>
+                            <span class="dle-wizard-field-hint">Use an existing SillyTavern connection profile (recommended)</span>
+                        </div>
+                    </label>
+                    <label class="dle-wizard-radio">
+                        <input type="radio" name="dle-wiz-ai-mode" value="proxy" />
+                        <div>
+                            <strong>Custom Proxy</strong>
+                            <span class="dle-wizard-field-hint">Route through a custom API endpoint</span>
+                        </div>
+                    </label>
+                </div>
+            </div>
+
+            <!-- Profile mode fields -->
+            <div id="dle-wiz-ai-profile-fields">
+                <div class="dle-wizard-field">
+                    <label for="dle-wiz-ai-profile">Connection Profile</label>
+                    <select id="dle-wiz-ai-profile" class="text_pole">
+                        <option value="">Loading profiles...</option>
+                    </select>
+                </div>
+            </div>
+
+            <!-- Proxy mode fields -->
+            <div id="dle-wiz-ai-proxy-fields" style="display: none;">
+                <div class="dle-wizard-field">
+                    <label for="dle-wiz-ai-proxy-url">Proxy URL</label>
+                    <input id="dle-wiz-ai-proxy-url" class="text_pole" type="text" value="http://127.0.0.1:42069" />
+                </div>
+                <div class="dle-wizard-field">
+                    <label for="dle-wiz-ai-model">Model</label>
+                    <input id="dle-wiz-ai-model" class="text_pole" type="text" placeholder="e.g. claude-haiku-4-5-20251001" />
+                </div>
+            </div>
+
+            <button id="dle-wiz-test-ai" class="menu_button dle-wizard-action-btn">
+                <i class="fa-solid fa-brain"></i> Test AI Connection
+            </button>
+
+            <div id="dle-wiz-ai-result" class="dle-wizard-result-banner" style="display: none;"></div>
+        </div>
+
+        <!-- ═══ Page 6: Librarian ═══ -->
+        <div class="dle-wizard-page" data-wizard-page="6">
+            <h2>Librarian</h2>
+            <p class="dle-wizard-subtitle">Let the AI search for and flag missing lore during generation.</p>
+
+            <div class="dle-wizard-card dle-wizard-card-info">
+                <h3><i class="fa-solid fa-book-bookmark"></i> What is the Librarian?</h3>
+                <p>The Librarian gives your writing AI two optional tools during generation: <strong>search</strong> (look up vault entries the pipeline missed) and <strong>flag</strong> (note a gap in your lore for later). Flagged gaps appear in the drawer's Librarian tab, where you can review them and use an AI-assisted editor to create new entries.</p>
+                <p>This is completely optional and off by default. Most generations should have zero tool calls if your vault is well-maintained.</p>
+            </div>
+
+            <div class="dle-wizard-card dle-wizard-card-warning">
+                <h3><i class="fa-solid fa-coins"></i> Token Cost</h3>
+                <p>Enabling the Librarian increases token usage. Tool definitions add ~300-500 tokens to every generation's system prompt. Each search call adds a round-trip to the generation (the model pauses, searches, then continues). Flag calls are cheaper (no round-trip results). Start with just the flag tool if you want to minimize cost and see what your AI reaches for before enabling search.</p>
+            </div>
+
+            <div class="dle-wizard-card">
+                <label class="checkbox_label dle-wizard-checkbox">
+                    <input id="dle-wiz-librarian-enabled" type="checkbox" class="checkbox" />
+                    <span>Enable Librarian</span>
+                </label>
+
+                <div id="dle-wiz-librarian-sub" style="display: none; margin-top: 8px; padding-left: 20px;">
+                    <label class="checkbox_label dle-wizard-checkbox">
+                        <input id="dle-wiz-librarian-search" type="checkbox" class="checkbox" checked />
+                        <span>Search tool (AI can look up vault entries)</span>
+                    </label>
+                    <label class="checkbox_label dle-wizard-checkbox">
+                        <input id="dle-wiz-librarian-flag" type="checkbox" class="checkbox" checked />
+                        <span>Flag tool (AI can flag missing lore)</span>
+                    </label>
+                </div>
+
+                <p class="dle-wizard-note"><i class="fa-solid fa-circle-info"></i> Requires a model that supports function calling (tool use).</p>
+            </div>
+        </div>
+
+        <!-- ═══ Page 7: Prepare Your Vault ═══ -->
+        <div class="dle-wizard-page" data-wizard-page="7">
+            <h2>Prepare Your Vault</h2>
+            <p class="dle-wizard-subtitle">Optional scaffolding for advanced features.</p>
+
+            <div class="dle-wizard-card dle-wizard-card-info">
+                <p><i class="fa-solid fa-circle-info"></i> DeepLore scans your whole vault by tag, not by folder &mdash; so there's nothing to point at here. These files are just scaffolding for optional features. You can skip this entirely and add them later from Settings.</p>
+            </div>
+
+            <div id="dle-wiz-vault-conn-warning" class="dle-wizard-card" style="display: none;">
+                <h3><i class="fa-solid fa-triangle-exclamation"></i> Connection Not Verified</h3>
+                <p>You haven't successfully connected to Obsidian yet. Go back and verify your connection before creating helper files.</p>
+                <div class="dle-wizard-action-row">
+                    <button id="dle-wiz-vault-back-conn" class="menu_button">
+                        <i class="fa-solid fa-arrow-left" aria-hidden="true"></i> Back to Connection
+                    </button>
+                </div>
+            </div>
+
+            <div id="dle-wiz-vault-helpers-wrap">
+                <div class="dle-wizard-card">
+                    <h3><i class="fa-solid fa-file-lines"></i> Field Definitions</h3>
+                    <p>Contextual gating fields let you filter entries by era, location, scene type, and characters present.</p>
+                    <label class="checkbox_label dle-wizard-checkbox">
+                        <input id="dle-wiz-create-fields" type="checkbox" class="checkbox" checked />
+                        <span>Create a field definitions file</span>
+                    </label>
+                    <div class="dle-wizard-field">
+                        <label>Path in vault</label>
+                        <input id="dle-wiz-fields-path" type="text" class="text_pole" placeholder="DeepLore/field-definitions.yaml" />
+                    </div>
+                    <details class="dle-wizard-template-details">
+                        <summary>Show template</summary>
+                        <pre id="dle-wiz-fields-yaml" class="dle-wizard-yaml-preview"></pre>
+                    </details>
+                    <div id="dle-wiz-fields-status" class="dle-wizard-file-status" style="display: none;"></div>
+                </div>
+
+                <details id="dle-wiz-optional-helpers">
+                    <summary>Optional: Session Scribe folder</summary>
+                    <div class="dle-wizard-card">
+                        <h3><i class="fa-solid fa-scroll"></i> Sessions Folder</h3>
+                        <p>Session Scribe writes AI-generated summaries of your roleplay sessions to Obsidian. This creates the folder for those notes.</p>
+                        <label class="checkbox_label dle-wizard-checkbox">
+                            <input id="dle-wiz-create-sessions" type="checkbox" class="checkbox" />
+                            <span>Create sessions folder</span>
+                        </label>
+                        <div class="dle-wizard-field">
+                            <label>Folder path in vault</label>
+                            <input id="dle-wiz-sessions-path" type="text" class="text_pole" placeholder="Sessions" />
+                        </div>
+                        <div id="dle-wiz-sessions-status" class="dle-wizard-file-status" style="display: none;"></div>
+                    </div>
+                </details>
+
+                <div class="dle-wizard-action-row">
+                    <button id="dle-wiz-create-files" class="menu_button dle-wizard-btn-primary">
+                        <i class="fa-solid fa-folder-plus" aria-hidden="true"></i> Create Helpers
+                    </button>
+                    <button id="dle-wiz-vault-skip" class="menu_button">
+                        <i class="fa-solid fa-forward" aria-hidden="true"></i> Skip this step
+                    </button>
+                </div>
+
+                <div id="dle-wiz-vault-result" class="dle-wizard-result-banner" style="display: none;"></div>
+            </div>
+        </div>
+
+        <!-- ═══ Page 8: Import ═══ -->
+        <div class="dle-wizard-page" data-wizard-page="8">
+            <h2>Import Existing Lorebook</h2>
+            <p class="dle-wizard-subtitle">Already have a SillyTavern lorebook? Import entries into your Obsidian vault.</p>
+
+            <div class="dle-wizard-card dle-wizard-card-info">
+                <p><i class="fa-solid fa-circle-info"></i> This step is optional. You can always import later with <code>/dle-import</code>.</p>
+            </div>
+
+            <div class="dle-wizard-field">
+                <label>Import Method</label>
+                <div class="dle-wizard-radio-group">
+                    <label class="dle-wizard-radio">
+                        <input type="radio" name="dle-wiz-import-method" value="skip" checked />
+                        <div>
+                            <strong>Skip Import</strong>
+                            <span class="dle-wizard-field-hint">I'll set up entries in Obsidian manually or import later.</span>
+                        </div>
+                    </label>
+                    <label class="dle-wizard-radio">
+                        <input type="radio" name="dle-wiz-import-method" value="lorebook" />
+                        <div>
+                            <strong>From SillyTavern Lorebook</strong>
+                            <span class="dle-wizard-field-hint">Import from an existing ST World Info book.</span>
+                        </div>
+                    </label>
+                    <label class="dle-wizard-radio">
+                        <input type="radio" name="dle-wiz-import-method" value="file" />
+                        <div>
+                            <strong>From JSON File</strong>
+                            <span class="dle-wizard-field-hint">Upload a World Info export JSON or V2 character card.</span>
+                        </div>
+                    </label>
+                    <label class="dle-wizard-radio">
+                        <input type="radio" name="dle-wiz-import-method" value="paste" />
+                        <div>
+                            <strong>Paste JSON</strong>
+                            <span class="dle-wizard-field-hint">Paste World Info JSON directly.</span>
+                        </div>
+                    </label>
+                </div>
+            </div>
+
+            <!-- Lorebook dropdown (shown when lorebook method selected) -->
+            <div id="dle-wiz-import-lb-fields" style="display: none;">
+                <div class="dle-wizard-field">
+                    <label for="dle-wiz-import-lorebook">Select Lorebook</label>
+                    <select id="dle-wiz-import-lorebook" class="text_pole">
+                        <option value="">— Select a lorebook —</option>
+                    </select>
+                </div>
+            </div>
+
+            <!-- File upload (shown when file method selected) -->
+            <div id="dle-wiz-import-file-fields" style="display: none;">
+                <input type="file" id="dle-wiz-import-file" accept=".json" class="dle-hidden" />
+                <button id="dle-wiz-import-browse" class="menu_button menu_button_icon" style="display: inline-flex;">
+                    <i class="fa-solid fa-file-import"></i>
+                    <span>Browse local JSON file...</span>
+                </button>
+                <span id="dle-wiz-import-file-name" class="dle-wizard-field-hint" style="margin-left: 8px;"></span>
+            </div>
+
+            <!-- JSON paste (shown when paste method selected) -->
+            <div id="dle-wiz-import-paste-fields" style="display: none;">
+                <div class="dle-wizard-field">
+                    <label for="dle-wiz-import-json">Paste JSON</label>
+                    <textarea id="dle-wiz-import-json" class="text_pole dle-import-textarea" placeholder="Paste World Info JSON here..." rows="6"></textarea>
+                </div>
+            </div>
+
+            <!-- Target folder -->
+            <div id="dle-wiz-import-folder-row" style="display: none;">
+                <div class="dle-wizard-field">
+                    <label for="dle-wiz-import-folder">Target Folder (optional)</label>
+                    <span class="dle-wizard-field-hint">Entries will be created in this folder in your vault. Leave blank for vault root.</span>
+                    <input id="dle-wiz-import-folder" class="text_pole" type="text" placeholder="e.g. Imported" />
+                </div>
+            </div>
+
+            <!-- Import button + results -->
+            <div id="dle-wiz-import-action" style="display: none;">
+                <button id="dle-wiz-import-btn" class="menu_button dle-wizard-action-btn">
+                    <i class="fa-solid fa-file-import"></i> Import Entries
+                </button>
+            </div>
+
+            <div id="dle-wiz-import-result" class="dle-wizard-result-banner" style="display: none;"></div>
+        </div>
+
+        <!-- ═══ Page 9: All Done ═══ -->
+        <div class="dle-wizard-page" data-wizard-page="9">
+            <div class="dle-wizard-done-header">
+                <div class="dle-wizard-done-check"><i class="fa-solid fa-circle-check"></i></div>
+                <h2>Setup Complete!</h2>
+            </div>
+
+            <div id="dle-wiz-summary" class="dle-wizard-summary"></div>
+
+            <div class="dle-wizard-actions-grid">
+                <button class="menu_button dle-wizard-done-btn" data-action="health">
+                    <i class="fa-solid fa-stethoscope"></i> Run Health Check
+                </button>
+                <button class="menu_button dle-wizard-done-btn" data-action="graph">
+                    <i class="fa-solid fa-project-diagram"></i> Open Graph
+                </button>
+                <button class="menu_button dle-wizard-done-btn" data-action="browse">
+                    <i class="fa-solid fa-book-open"></i> Browse Entries
+                </button>
+                <button class="menu_button dle-wizard-done-btn" data-action="settings">
+                    <i class="fa-solid fa-gear"></i> Open Settings
+                </button>
+                <button class="menu_button dle-wizard-done-btn" data-action="meet-emma" title="Open Emma the Librarian to write your first style/meta guide. Guides are read by Emma only — never by the writing AI.">
+                    <i class="fa-solid fa-book-open-reader"></i> Meet Emma
+                </button>
+            </div>
+            <p style="text-align:center; opacity:0.75; margin-top:8px; font-size:0.9em;">
+                <strong>Meet Emma</strong> is the recommended next step — she'll walk you through writing your first style guide.
+            </p>
+
+            <p class="dle-wizard-wiki-link">
+                <a href="https://github.com/pixelnull/sillytavern-DeepLore-Enhanced/wiki" target="_blank">
+                    <i class="fa-solid fa-book"></i> Read the full documentation
+                </a>
+            </p>
+        </div>
+
+    </div>
+
+    <!-- Bottom navigation -->
+    <div class="dle-wizard-nav">
+        <button id="dle-wiz-prev" class="menu_button" style="display: none;">
+            <i class="fa-solid fa-arrow-left"></i> Previous
+        </button>
+        <div class="dle-wizard-nav-spacer"></div>
+        <button id="dle-wiz-next" class="menu_button dle-wizard-btn-primary">
+            Next <i class="fa-solid fa-arrow-right"></i>
+        </button>
+        <button id="dle-wiz-finish" class="menu_button dle-wizard-btn-primary" style="display: none;">
+            <i class="fa-solid fa-check"></i> Finish
+        </button>
+    </div>
+
+</div>

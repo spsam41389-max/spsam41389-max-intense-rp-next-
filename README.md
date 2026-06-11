@@ -204,6 +204,10 @@ Available model IDs (depends on provider):
   - `perplexity-auto` (uses your IntenseRP settings)
   - `perplexity-chat` (forces Reasoning off)
   - `perplexity-reasoner` (forces Reasoning on)
+- Grok (xAI) — **early / skeleton stage**:
+  - `grok-auto` (uses your IntenseRP settings)
+  - `grok-chat` (forces Thinking off)
+  - `grok-reasoner` (forces Thinking on, forwards reasoning content when available)
 
 Note: these IDs are behavior presets (modes). For providers that support actual model selection in their web UI (like GLM and Google AI Studio), the mode will still apply its behavior changes, but the model will be whatever you have selected in settings within the app.
 
@@ -244,6 +248,7 @@ Current:
 - DeepSeek (usable; in "verification" stage)
 - GLM Chat (usable; beta-like, Search supported)
 - Moonshot (usable; first integration stage)
+- Grok (xAI) (registered; driver implementation in progress)
 
 More detail lives in `docs/` (best viewed as the docs site - see below).
 

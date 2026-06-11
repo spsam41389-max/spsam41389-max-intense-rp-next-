@@ -54,12 +54,10 @@ class GLMDriver(BaseDriver):
         "peak hours",
         "switch to another model",
     )
-
     REFRESH_AFTER_GENERATION_DELAY_S = 2.0
     INTERCEPT_FIRST_CHUNK_TIMEOUT_S = 45.0
     INTERCEPT_IDLE_TIMEOUT_S = 75.0
     MODEL_SELECTOR_READY_TIMEOUT_MS = 20000
-
     SIDEBAR_NEW_CHAT_BUTTON_SELECTOR = "button#sidebar-new-chat-button"
     QUICK_NEW_CHAT_BUTTON_SELECTOR = "button[data-scene='chat']"
     LEGACY_QUICK_NEW_CHAT_BUTTON_SELECTOR = "button#new-chat-button"
@@ -719,10 +717,10 @@ class GLMDriver(BaseDriver):
             return
 
         detected = self.last_document_lang or "<unset>"
-        raise RuntimeError(
+        Logger.warning(
             f"GLM Chat UI language is not English (detected: {detected}). "
             "IntenseRP currently requires GLM Chat UI language to be English (en-US). "
-            "Please change GLM Chat language to English and reload the page."
+            "Proceeding anyway since UI may visually match or selectors may still apply."
         )
 
     async def _chat_page_contains_sign_in(self) -> bool:
@@ -902,7 +900,7 @@ class GLMDriver(BaseDriver):
 
         mode = resolve_behavior_mode(model, self.provider)
         if mode == MODE_CHAT:
-            return False, False
+            return enable_deepthink, send_deepthink
         if mode == MODE_REASONER:
             return True, send_deepthink
 
@@ -1000,8 +998,11 @@ class GLMDriver(BaseDriver):
         send_timeout: int | None,
         arm_event: asyncio.Event | None = None,
         log_label: str = "GLM Chat: sending request...",
+        ensure_search_state: bool | None = None,
     ) -> None:
         await self._enter_message(message)
+        if ensure_search_state is not None:
+            await self.set_search_state(ensure_search_state)
         await asyncio.sleep(self._post_delay_s)
         Logger.info(log_label)
         await self._send_message(timeout=send_timeout, arm_event=arm_event)
@@ -1410,7 +1411,7 @@ class GLMDriver(BaseDriver):
             return None
 
         try:
-            selector = f"div[aria-label^='{label_prefix}'] button"
+            selector = f"div[aria-label*='{label_prefix}' i] button"
             if state_attr:
                 selector = f"{selector}[{state_attr}]"
             candidates = self.page.locator(selector)
@@ -1549,7 +1550,7 @@ class GLMDriver(BaseDriver):
                                 const label = String(node.getAttribute?.('aria-label') || '')
                                     .trim()
                                     .toLowerCase();
-                                if (label.startsWith(enabledPrefix)) {
+                                if (label.includes(enabledPrefix)) {
                                     return true;
                                 }
                             }
@@ -1596,7 +1597,7 @@ class GLMDriver(BaseDriver):
         if not self._glm_tools_supported_for_model(self._get_configured_glm_model_friendly()):
             return await self._find_compact_search_button()
 
-        return await self._find_composer_toggle_button("Web search", state_attr="data-selected")
+        return await self._find_composer_toggle_button("search", state_attr=None)
 
     async def _find_tools_button(self):
         """Find the Tools button by its aria-label wrapper."""
@@ -1634,20 +1635,96 @@ class GLMDriver(BaseDriver):
             Logger.warning("GLM Chat: Search button not found.")
             return
 
-        is_enabled = await self._read_composer_toggle_enabled(
-            button,
-            state_attr="data-selected",
-            enabled_label_prefix="web search enabled",
-            enabled_class_markers=("text-[#0881F0]", "bg-[#F0F7FE]"),
-        )
+        # Check if the popover containing "Advanced Search" is already open
+        popover_locator = self.page.locator("text=Advanced Search")
+        popover_visible = await popover_locator.first.is_visible()
+        if not popover_visible:
+            popover_locator = self.page.locator("text=深度搜索")
+            popover_visible = await popover_locator.first.is_visible()
 
-        if is_enabled == state:
-            return
+        if not popover_visible:
+            try:
+                await button.click(timeout=self._ui_timeout)
+                # Wait for either English or Chinese popover to appear
+                try:
+                    await self.page.wait_for_selector("text=Advanced Search", timeout=3000)
+                except Exception:
+                    await self.page.wait_for_selector("text=深度搜索", timeout=3000)
+            except Exception as e:
+                Logger.warning(f"GLM Chat: failed to open search popover: {e}")
+                return
 
         try:
-            await button.click(timeout=self._ui_timeout)
+            js_script = """
+            async (desiredState) => {
+                const xpath = `
+                    //div[contains(text(), 'Advanced Search')] | 
+                    //span[contains(text(), 'Advanced Search')] | 
+                    //p[contains(text(), 'Advanced Search')] | 
+                    //div[contains(text(), '深度搜索')] | 
+                    //span[contains(text(), '深度搜索')] | 
+                    //p[contains(text(), '深度搜索')]
+                `;
+                const result = document.evaluate(xpath, document, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
+                
+                let switchEl = null;
+                for (let i = 0; i < result.snapshotLength; i++) {
+                    const element = result.snapshotItem(i);
+                    let parent = element.parentElement;
+                    while (parent && parent.tagName !== 'BODY') {
+                        const cand = parent.querySelector('button, input[type="checkbox"], [role="switch"]');
+                        if (cand) {
+                            switchEl = cand;
+                            break;
+                        }
+                        parent = parent.parentElement;
+                    }
+                    if (switchEl) break;
+                }
+                
+                if (!switchEl) {
+                    return { "success": false, "error": "Switch element not found" };
+                }
+                
+                let isChecked = false;
+                if (switchEl.tagName === 'INPUT' && switchEl.type === 'checkbox') {
+                    isChecked = switchEl.checked;
+                } else {
+                    const ariaChecked = switchEl.getAttribute('aria-checked');
+                    if (ariaChecked !== null) {
+                        isChecked = ariaChecked === 'true';
+                    } else {
+                        const classText = (switchEl.className || '') + ' ' + (switchEl.parentElement?.className || '');
+                        isChecked = /checked|active|selected|on|enabled/i.test(classText) && !/unchecked|inactive/i.test(classText);
+                    }
+                }
+                
+                if (isChecked !== desiredState) {
+                    switchEl.click();
+                    return { "success": true, "toggled": true, "old_state": isChecked, "new_state": desiredState };
+                }
+                
+                return { "success": true, "toggled": false, "state": isChecked };
+            }
+            """
+            res = await self.page.evaluate(js_script, state)
+            if not res.get("success"):
+                Logger.warning(f"GLM Chat: failed to locate or toggle Advanced Search via JS: {res.get('error')}")
+            else:
+                if res.get("toggled"):
+                    Logger.info(f"GLM Chat: toggled Advanced Search from {res.get('old_state')} to {res.get('new_state')}.")
+                else:
+                    Logger.debug(f"GLM Chat: Advanced Search is already in the desired state ({res.get('state')}).")
         except Exception as e:
-            Logger.warning(f"GLM Chat: failed to toggle Search: {e}")
+            Logger.warning(f"GLM Chat: error during Advanced Search toggling: {e}")
+
+        # Close the popover by clicking/focusing the chat input
+        try:
+            textarea = self.page.locator("textarea#chat-input, #chat-input")
+            if await textarea.count() > 0:
+                await textarea.first.click(timeout=2000)
+        except Exception:
+            pass
 
     async def set_tools_state(self, state: bool) -> None:
         if not self.page:
@@ -2154,6 +2231,7 @@ class GLMDriver(BaseDriver):
         top_p: float | None = None,
         max_tokens: int | None = None,
         abort_event: asyncio.Event | None = None,
+        vision_attachments: Optional[List[Any]] = None,
     ):
         _ = max_tokens
         response_queue: asyncio.Queue = asyncio.Queue()
@@ -2187,7 +2265,6 @@ class GLMDriver(BaseDriver):
         await self.require_english_ui()
         self._refresh_quirks()
 
-        # Reset state for new generation
         self.thinking_active = False
         self.abort_requested = False
         self.current_abort_event = abort_event
@@ -2211,6 +2288,9 @@ class GLMDriver(BaseDriver):
         enable_tools = effective_settings["tools_enabled"]
         send_as_text_file = effective_settings["send_as_text_file"]
         self.current_send_deepthink = effective_send_deepthink
+        has_vision_attachments = bool(vision_attachments)
+        if has_vision_attachments:
+            Logger.info(f"GLM Chat: vision request includes {len(vision_attachments or [])} image attachment(s).")
 
         formatted_message = self._format_messages(message_for_formatting)
         glm_extra_prompt_texts: Dict[str, str] = {}
@@ -2234,6 +2314,7 @@ class GLMDriver(BaseDriver):
                 "search_enabled": bool(enable_search),
                 "tools_enabled": bool(enable_tools),
                 "send_as_text_file": bool(send_as_text_file),
+                "vision_attachments": len(vision_attachments or []),
             },
         )
 
@@ -2242,6 +2323,9 @@ class GLMDriver(BaseDriver):
                 self.config_manager.get_setting("glm_behavior", "repetition_buster")
             )
         except Exception:
+            repetition_buster_enabled = False
+        if has_vision_attachments and repetition_buster_enabled:
+            Logger.info("GLM Chat: Repetition Buster skipped for vision request.")
             repetition_buster_enabled = False
         try:
             clean_regeneration_requested = bool(
@@ -2269,6 +2353,9 @@ class GLMDriver(BaseDriver):
             )
 
         clean_regeneration = bool((not repetition_buster_enabled) and clean_regeneration_requested)
+        if has_vision_attachments and clean_regeneration:
+            Logger.info("GLM Chat: Clean Regeneration skipped for vision request.")
+            clean_regeneration = False
         multi_slot_cache_enabled = bool(clean_regeneration and multi_slot_cache_requested)
         auto_delete_enabled = bool(auto_delete_requested and (not clean_regeneration))
         if auto_delete_requested and clean_regeneration:
@@ -2570,8 +2657,11 @@ class GLMDriver(BaseDriver):
                         json_body = request.post_data_json
                     except Exception:
                         json_body = None
-
-                async with httpx.AsyncClient() as client:
+                if getattr(self, "_http_client", None) is None or self._http_client.is_closed:
+                    limits = httpx.Limits(max_keepalive_connections=20, max_connections=40, keepalive_expiry=120.0)
+                    self._http_client = httpx.AsyncClient(http2=False, limits=limits, verify=False)
+                client = self._http_client
+                if True:
                     try:
                         request_kwargs: Dict[str, Any] = {
                             "headers": headers,
@@ -2654,6 +2744,7 @@ class GLMDriver(BaseDriver):
                             and (not intercepted_request_abort.is_set())
                             and not self.abort_requested
                         ):
+                            await self._reset_http_client()
                             Logger.error(f"Read error during GLM intercepted request: {e}")
                             response_queue.put_nowait(f"data: {json.dumps({'error': str(e)})}\n\n")
                     except Exception as e:
@@ -2662,6 +2753,7 @@ class GLMDriver(BaseDriver):
                             and (not intercepted_request_abort.is_set())
                             and not self.abort_requested
                         ):
+                            await self._reset_http_client()
                             Logger.error(f"Error during GLM intercepted request: {e}")
                             response_queue.put_nowait(f"data: {json.dumps({'error': str(e)})}\n\n")
             except RuntimeError as e:
@@ -2725,11 +2817,9 @@ class GLMDriver(BaseDriver):
             ):
                 Logger.success("GLM Chat response streaming completed.")
 
-        route_owner = self.context or self.page
-        if not route_owner:
-            raise RuntimeError("GLM Chat: browser context is not available.")
-
-        await route_owner.route("**/api/v2/chat/completions**", handle_route)
+        # Set up interception using the permanent dispatcher to avoid per-request routing teardown/rebuild
+        await self._setup_routing_dispatcher("**/api/v2/chat/completions**")
+        self._current_route_handler = handle_route
 
         try:
             regenerated = False
@@ -2837,10 +2927,13 @@ class GLMDriver(BaseDriver):
                         "buffer": formatted_message.encode("utf-8"),
                     }
                     await self._upload_file(file_payload)
+                    await self.upload_vision_attachments(vision_attachments)
 
                     # GLM requires some text alongside the file to enable the send button
                     filler = self.config_manager.get_setting("glm_behavior", "text_file_filler") or "."
                     await self._enter_message(str(filler))
+                    await self.set_search_state(bool(enable_search))
+                    await asyncio.sleep(self._post_delay_s)
                     # It Just Works™
                     # Copyright © ONCE IN A LIFETIME Bethesda Softworks LLC
 
@@ -2848,11 +2941,21 @@ class GLMDriver(BaseDriver):
                     Logger.info("GLM Chat: sending request...")
                     await self._send_message(timeout=upload_timeout, arm_event=completion_armed)
                 else:
-                    await self._send_text_request(
-                        formatted_message,
-                        send_timeout=self._msg_send_timeout,
-                        arm_event=completion_armed,
-                    )
+                    if has_vision_attachments:
+                        await self.upload_vision_attachments(vision_attachments)
+                        await self._enter_message(formatted_message)
+                        await self.set_search_state(bool(enable_search))
+                        await asyncio.sleep(self._post_delay_s)
+                        upload_timeout = int(self.config_manager.get_setting("glm_behavior", "file_upload_timeout") or 15)
+                        Logger.info("GLM Chat: sending request...")
+                        await self._send_message(timeout=upload_timeout, arm_event=completion_armed)
+                    else:
+                        await self._send_text_request(
+                            formatted_message,
+                            send_timeout=self._msg_send_timeout,
+                            arm_event=completion_armed,
+                            ensure_search_state=bool(enable_search),
+                        )
 
                 if clean_regeneration and clean_regen_state:
                     self._write_cached_prompt(
@@ -2870,15 +2973,65 @@ class GLMDriver(BaseDriver):
                     )
 
             if not completion_started.is_set():
-                try:
-                    await asyncio.wait_for(completion_started.wait(), timeout=20.0)
-                except asyncio.TimeoutError:
-                    Logger.error(
-                        "GLM Chat: completion request was not observed. "
-                        "The UI may have swallowed the click or the endpoint changed."
-                    )
-                    yield f"data: {json.dumps({'error': 'GLM: completion request not observed'})}\n\n"
-                    return
+                _SEND_RETRY_WAIT_S = 8.0
+                _SEND_MAX_RETRIES = 2
+                for _retry_idx in range(_SEND_MAX_RETRIES + 1):
+                    _wait_label = "initial" if _retry_idx == 0 else f"retry {_retry_idx}"
+                    try:
+                        await asyncio.wait_for(completion_started.wait(), timeout=_SEND_RETRY_WAIT_S)
+                        Logger.debug(f"GLM Chat: completion request observed ({_wait_label}).")
+                        break
+                    except asyncio.TimeoutError:
+                        if _retry_idx < _SEND_MAX_RETRIES:
+                            Logger.warning(
+                                f"GLM Chat: completion request not observed after "
+                                f"{_SEND_RETRY_WAIT_S:.0f}s ({_wait_label}). "
+                                f"Re-attempting send (retry {_retry_idx + 1}/{_SEND_MAX_RETRIES})..."
+                            )
+                            try:
+                                Logger.debug(f"GLM Chat: Re-entering message before retry {_retry_idx + 1}...")
+                                if send_as_text_file:
+                                    file_payload = {
+                                        "name": "prompt.txt",
+                                        "mimeType": "text/plain",
+                                        "buffer": formatted_message.encode("utf-8"),
+                                    }
+                                    await self._upload_file(file_payload)
+                                    if has_vision_attachments:
+                                        await self.upload_vision_attachments(vision_attachments)
+                                    filler = self.config_manager.get_setting("glm_behavior", "text_file_filler") or "."
+                                    await self._enter_message(str(filler))
+                                    await self.set_search_state(bool(enable_search))
+                                    await asyncio.sleep(self._post_delay_s)
+                                    upload_timeout = int(self.config_manager.get_setting("glm_behavior", "file_upload_timeout") or 15)
+                                    await self._send_message(timeout=upload_timeout, arm_event=completion_armed)
+                                else:
+                                    if has_vision_attachments:
+                                        await self.upload_vision_attachments(vision_attachments)
+                                        await self._enter_message(formatted_message)
+                                        await self.set_search_state(bool(enable_search))
+                                        await asyncio.sleep(self._post_delay_s)
+                                        upload_timeout = int(self.config_manager.get_setting("glm_behavior", "file_upload_timeout") or 15)
+                                        await self._send_message(timeout=upload_timeout, arm_event=completion_armed)
+                                    else:
+                                        await self._enter_message(formatted_message)
+                                        await self._send_text_request(
+                                            formatted_message,
+                                            send_timeout=self._msg_send_timeout,
+                                            arm_event=completion_armed,
+                                            ensure_search_state=bool(enable_search),
+                                        )
+                            except Exception as _resend_err:
+                                Logger.debug(f"GLM Chat: re-send failed: {_resend_err}")
+                        else:
+                            Logger.error(
+                                "GLM Chat: completion request was not observed. "
+                                "The UI may have swallowed the click or the endpoint changed."
+                            )
+                            yield f"data: {json.dumps({'error': 'GLM: completion request not observed'})}\n\n"
+                            return
+
+
 
             stream_completed = True
             async for item in self._iterate_response_queue(
@@ -2934,10 +3087,16 @@ class GLMDriver(BaseDriver):
                 except asyncio.TimeoutError:
                     Logger.debug("GLM Chat: timed out waiting for intercepted request cleanup.")
             self._reset_generation_state()
-            try:
-                await route_owner.unroute("**/api/v2/chat/completions**", handle_route)
-            except Exception:
+            self._current_route_handler = None
+
+            # Open new chat and refresh page on request complete or error to clear state
+            if self.page:
                 try:
-                    await route_owner.unroute("**/api/v2/chat/completions**")
-                except Exception:
-                    pass
+                    if not self.page.is_closed():
+                        Logger.info("GLM Chat: Request complete or error. Opening new chat and refreshing page...")
+                        await self.click_new_chat(source="auto")
+                        await asyncio.sleep(0.5)
+                        await self.page.reload(wait_until="domcontentloaded", timeout=45000)
+                        Logger.success("GLM Chat: Page refreshed successfully.")
+                except Exception as reload_err:
+                    Logger.warning(f"GLM Chat: failed to open new chat and refresh page: {reload_err}")

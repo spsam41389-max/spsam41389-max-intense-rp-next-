@@ -16,6 +16,7 @@ PROVIDER_ICON_MAP: dict[str, str] = {
     "QwenLM": "providers/qwen.svg",
     "Perplexity": "providers/perplexity.svg",
     "Google AI Studio": "providers/aistudio.svg",
+    "Grok": "providers/grok.svg",
 }
 
 ALL_PROVIDERS: list[str] = [
@@ -25,6 +26,7 @@ ALL_PROVIDERS: list[str] = [
     "QwenLM",
     "Perplexity",
     "Google AI Studio",
+    "Grok",
 ]
 
 

@@ -48,3 +48,7 @@ Example entries:
 ## :material-arrow-left: Back to Advanced
 
 [:material-arrow-left: Advanced](../advanced.md)
+
+
+---
+

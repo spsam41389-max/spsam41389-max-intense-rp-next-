@@ -108,6 +108,7 @@ class QwenLMDriver(BaseDriver):
         self.current_model: Optional[str] = None
         self.current_send_deepthink: Optional[bool] = None
         self.thinking_active = False
+        self._qwen_search_started = False
 
         self.clean_regen_message_cache_key = "qwen_last_message.txt"
         self.clean_regen_state_cache_key = "qwen_last_message_state.json"
@@ -350,10 +351,10 @@ class QwenLMDriver(BaseDriver):
             return
 
         detected = self.last_document_lang or "<unset>"
-        raise RuntimeError(
+        Logger.warning(
             f"QwenLM UI language is not English (detected: {detected}). "
             "IntenseRP currently requires QwenLM UI language to be English (en-US). "
-            "Please change QwenLM language to English and reload the page."
+            "Proceeding anyway since UI may visually match or selectors may still apply."
         )
 
     async def _has_token_cookie(self) -> bool:
@@ -506,7 +507,7 @@ class QwenLMDriver(BaseDriver):
 
         mode = resolve_behavior_mode(model, self.provider)
         if mode == MODE_CHAT:
-            return False, False
+            return enable_deepthink, send_deepthink
         if mode == MODE_REASONER:
             return True, send_deepthink
 
@@ -2719,6 +2720,7 @@ class QwenLMDriver(BaseDriver):
         top_p: float | None = None,
         max_tokens: int | None = None,
         abort_event: asyncio.Event | None = None,
+        vision_attachments: Optional[List[Any]] = None,
     ):
         _ = max_tokens
         response_queue: asyncio.Queue = asyncio.Queue()
@@ -2734,6 +2736,7 @@ class QwenLMDriver(BaseDriver):
             pass
 
         self.thinking_active = False
+        self._qwen_search_started = False
         self.abort_requested = False
         self.current_abort_event = abort_event
         resolved_model = (model or "").strip() or "qwen-auto"
@@ -2755,6 +2758,9 @@ class QwenLMDriver(BaseDriver):
         enable_search = effective_settings["search_enabled"]
         send_as_text_file = effective_settings["send_as_text_file"]
         self.current_send_deepthink = effective_send_deepthink
+        has_vision_attachments = bool(vision_attachments)
+        if has_vision_attachments:
+            Logger.info(f"QwenLM: vision request includes {len(vision_attachments or [])} image attachment(s).")
 
         formatted_message = self._format_messages(message_for_formatting)
         qwen_extra_prompt_texts: Dict[str, str] = {}
@@ -2777,6 +2783,7 @@ class QwenLMDriver(BaseDriver):
                 "send_deepthink": bool(effective_send_deepthink),
                 "search_enabled": bool(enable_search),
                 "send_as_text_file": bool(send_as_text_file),
+                "vision_attachments": len(vision_attachments or []),
             },
         )
 
@@ -2945,8 +2952,30 @@ class QwenLMDriver(BaseDriver):
                 status = str(delta.get("status") or "").strip().lower()
 
                 if phase == "web_search":
-                    # Ignore tool-call chatter + raw search results for stability
+                    content = delta.get("content")
+                    if isinstance(content, str) and content:
+                        if not self._qwen_search_started:
+                            self._qwen_search_started = True
+                            if self.current_send_deepthink:
+                                if not self.thinking_active:
+                                    enqueue_openai_delta("<think>")
+                                    self.thinking_active = True
+                                enqueue_openai_delta("\n[🔍 Search: ")
+                            else:
+                                enqueue_openai_delta("\n> [🔍 Search: ")
+                        
+                        formatted_content = content
+                        if not self.current_send_deepthink:
+                            formatted_content = content.replace("\n", "\n> ")
+                        enqueue_openai_delta(formatted_content)
                     return
+
+                if self._qwen_search_started:
+                    self._qwen_search_started = False
+                    if self.current_send_deepthink:
+                        enqueue_openai_delta("]\n")
+                    else:
+                        enqueue_openai_delta("]\n\n")
 
                 if phase == "thinking_summary":
                     if not self.current_send_deepthink:
@@ -2995,7 +3024,11 @@ class QwenLMDriver(BaseDriver):
                     json_body = None
 
             try:
-                async with httpx.AsyncClient() as client:
+                if getattr(self, "_http_client", None) is None or self._http_client.is_closed:
+                    limits = httpx.Limits(max_keepalive_connections=20, max_connections=40, keepalive_expiry=120.0)
+                    self._http_client = httpx.AsyncClient(http2=False, limits=limits, verify=False)
+                client = self._http_client
+                if True:
                     async with client.stream(
                         "POST",
                         request.url,
@@ -3040,10 +3073,12 @@ class QwenLMDriver(BaseDriver):
 
             except httpx.ReadError as e:
                 if not aborted and not self.abort_requested:
+                    await self._reset_http_client()
                     Logger.error(f"QwenLM: read error during intercepted request: {e}")
                     await response_queue.put({"error": str(e)})
             except Exception as e:
                 if not aborted and not self.abort_requested:
+                    await self._reset_http_client()
                     Logger.error(f"QwenLM: error during intercepted request: {e}")
                     await response_queue.put({"error": str(e)})
 
@@ -3059,10 +3094,15 @@ class QwenLMDriver(BaseDriver):
             if not aborted and not self.abort_requested:
                 Logger.success("QwenLM response streaming completed.")
 
-        await self.page.route(self.COMPLETIONS_ROUTE_GLOB, handle_route)
+        # Set up interception using the permanent dispatcher to avoid per-request routing teardown/rebuild
+        await self._setup_routing_dispatcher(self.COMPLETIONS_ROUTE_GLOB)
+        self._current_route_handler = handle_route
 
         try:
             clean_regeneration = bool(self.config_manager.get_setting("qwen_behavior", "clean_regeneration"))
+            if has_vision_attachments and clean_regeneration:
+                Logger.info("QwenLM: Clean Regeneration skipped for vision request.")
+                clean_regeneration = False
             multi_slot_cache_enabled = bool(
                 clean_regeneration
                 and self.config_manager.get_setting("qwen_behavior", "multi_slot_cache")
@@ -3169,6 +3209,7 @@ class QwenLMDriver(BaseDriver):
                         "buffer": formatted_message.encode("utf-8"),
                     }
                     await self._upload_file(file_payload)
+                    await self.upload_vision_attachments(vision_attachments)
 
                     try:
                         file_message = str(
@@ -3185,9 +3226,14 @@ class QwenLMDriver(BaseDriver):
                     Logger.info("QwenLM: sending request...")
                     await self._send_message(timeout=upload_timeout, arm_event=completion_armed)
                 else:
+                    if has_vision_attachments:
+                        await self.upload_vision_attachments(vision_attachments)
                     await self._enter_message(formatted_message)
                     await asyncio.sleep(0.1)
-                    msg_send_timeout = int(self.config_manager.get_setting("qwen_behavior", "message_send_timeout") or 8)
+                    if has_vision_attachments:
+                        msg_send_timeout = int(self.config_manager.get_setting("qwen_behavior", "file_upload_timeout") or 20)
+                    else:
+                        msg_send_timeout = int(self.config_manager.get_setting("qwen_behavior", "message_send_timeout") or 8)
                     Logger.info("QwenLM: sending request...")
                     await self._send_message(timeout=msg_send_timeout, arm_event=completion_armed)
 
@@ -3197,15 +3243,60 @@ class QwenLMDriver(BaseDriver):
                     should_record_multi_slot = bool(multi_slot_cache_enabled and multi_slot_state)
 
             if not completion_started.is_set():
-                try:
-                    await asyncio.wait_for(completion_started.wait(), timeout=20.0)
-                except asyncio.TimeoutError:
-                    Logger.error(
-                        "QwenLM: completion request was not observed. "
-                        "The UI may have swallowed the click or the endpoint changed."
-                    )
-                    yield f"data: {json.dumps({'error': 'QwenLM: completion request not observed'})}\n\n"
-                    return
+                _SEND_RETRY_WAIT_S = 8.0
+                _SEND_MAX_RETRIES = 2
+                for _retry_idx in range(_SEND_MAX_RETRIES + 1):
+                    _wait_label = "initial" if _retry_idx == 0 else f"retry {_retry_idx}"
+                    try:
+                        await asyncio.wait_for(completion_started.wait(), timeout=_SEND_RETRY_WAIT_S)
+                        Logger.debug(f"QwenLM: completion request observed ({_wait_label}).")
+                        break
+                    except asyncio.TimeoutError:
+                        if _retry_idx < _SEND_MAX_RETRIES:
+                            Logger.warning(
+                                f"QwenLM: completion request not observed after "
+                                f"{_SEND_RETRY_WAIT_S:.0f}s ({_wait_label}). "
+                                f"Re-attempting send (retry {_retry_idx + 1}/{_SEND_MAX_RETRIES})..."
+                            )
+                            try:
+                                Logger.debug(f"QwenLM: Re-entering message before retry {_retry_idx + 1}...")
+                                if send_as_text_file:
+                                    file_payload = {
+                                        "name": "prompt.txt",
+                                        "mimeType": "text/plain",
+                                        "buffer": formatted_message.encode("utf-8"),
+                                    }
+                                    await self._upload_file(file_payload)
+                                    if has_vision_attachments:
+                                        await self.upload_vision_attachments(vision_attachments)
+                                    try:
+                                        file_message = str(self.config_manager.get_setting("qwen_behavior", "text_file_message") or "")
+                                    except Exception:
+                                        file_message = ""
+                                    if file_message.strip():
+                                        await self._enter_message(file_message)
+                                        await asyncio.sleep(0.1)
+                                    upload_timeout = int(self.config_manager.get_setting("qwen_behavior", "file_upload_timeout") or 20)
+                                    await self._send_message(timeout=upload_timeout, arm_event=completion_armed)
+                                else:
+                                    if has_vision_attachments:
+                                        await self.upload_vision_attachments(vision_attachments)
+                                    await self._enter_message(formatted_message)
+                                    await asyncio.sleep(0.5)
+                                    if has_vision_attachments:
+                                        msg_send_timeout = int(self.config_manager.get_setting("qwen_behavior", "file_upload_timeout") or 20)
+                                    else:
+                                        msg_send_timeout = int(self.config_manager.get_setting("qwen_behavior", "message_send_timeout") or 8)
+                                    await self._send_message(timeout=msg_send_timeout, arm_event=completion_armed)
+                            except Exception as _resend_err:
+                                Logger.debug(f"QwenLM: re-send failed: {_resend_err}")
+                        else:
+                            Logger.error(
+                                "QwenLM: completion request was not observed. "
+                                "The UI may have swallowed the click or the endpoint changed."
+                            )
+                            yield f"data: {json.dumps({'error': 'QwenLM: completion request not observed'})}\n\n"
+                            return
 
             stream_had_error = False
             async for item in self._iterate_response_queue(
@@ -3255,7 +3346,16 @@ class QwenLMDriver(BaseDriver):
             self.abort_requested = False
             self.current_model = None
             self.current_send_deepthink = None
-            try:
-                await self.page.unroute(self.COMPLETIONS_ROUTE_GLOB)
-            except Exception:
-                pass
+            self._current_route_handler = None
+
+            # Open new chat and refresh page on request complete or error to clear state
+            if self.page:
+                try:
+                    if not self.page.is_closed():
+                        Logger.info("QwenLM: Request complete or error. Opening new chat and refreshing page...")
+                        await self.click_new_chat(source="auto")
+                        await asyncio.sleep(0.5)
+                        await self.page.reload(wait_until="domcontentloaded", timeout=45000)
+                        Logger.success("QwenLM: Page refreshed successfully.")
+                except Exception as reload_err:
+                    Logger.warning(f"QwenLM: failed to open new chat and refresh page: {reload_err}")

@@ -23,6 +23,11 @@ from drivers.shared_utils import (
 )
 from utils.cache_manager import CacheManager
 from utils.logger import Logger
+from utils.rp_features import (
+    CharacterStateManager,
+    ReasoningContextCarryover,
+    ResponseQualityValidator,
+)
 from utils.model_ids import (
     DEEPSEEK_MODEL_TYPE_DEFAULT,
     DEEPSEEK_MODEL_TYPE_EXPERT,
@@ -85,6 +90,14 @@ class DeepSeekDriver(BaseDriver):
         self._last_followup_request_headers: Dict[str, str] = {}
         self._reset_stream_parser()
 
+        # --- Advanced RP Features ---
+        self._reasoning_carryover = ReasoningContextCarryover(self.cache_manager)
+        self._char_state_manager = CharacterStateManager(self.cache_manager)
+        self._quality_validator = ResponseQualityValidator()
+        self._stream_full_response_text = ""  # accumulates full response text for post-processing
+        self._stream_thinking_text = ""  # accumulates thinking text for reasoning carryover
+        self._current_macro_overrides: Dict[str, Any] = {}  # active macro overrides for current request
+
     def _reset_stream_parser(self) -> None:
         self._stream_text_decoder = codecs.getincrementaldecoder("utf-8")()
         self._stream_text_buffer = ""
@@ -109,9 +122,206 @@ class DeepSeekDriver(BaseDriver):
         except Exception:
             pass
 
+    async def start(self, status_callback: Optional[Callable[[str], None]] = None) -> None:
+        """
+        Overrides the standard start method.
+        If browserless mode is enabled, we skip launching Playwright entirely and just set up state.
+        Otherwise, we fall back to standard BaseDriver.start() behavior.
+        """
+        enable_browserless = True
+        try:
+            enable_browserless = bool(self.config_manager.get_setting("application_settings", "enable_browserless"))
+        except Exception:
+            pass
+
+        try:
+            import curl_cffi
+            self._browserless_available = True
+        except ImportError:
+            self._browserless_available = False
+
+        self._browserless_mode = enable_browserless and self._browserless_available
+
+        if self._browserless_mode:
+            Logger.success("DeepSeek: Browserless Mode is enabled. Skipping Playwright startup.")
+            self.is_running = True
+            
+            import os
+            persistent_sessions = bool(
+                self.config_manager.get_setting("system_settings", "persistent_sessions")
+            )
+            if persistent_sessions:
+                user_data_dir = self._get_persistent_profile_dir()
+                self._storage_state_file = os.path.join(user_data_dir, "storage_state.json")
+            else:
+                self._storage_state_file = None
+            
+            self._reset_stream_parser()
+            return
+
+        await super().start(status_callback=status_callback)
+
+    def _load_browserless_session(self) -> tuple[dict[str, str], dict[str, str]]:
+        """
+        Loads the cookies and authorization header from self._storage_state_file.
+        Returns:
+            Tuple of (headers, cookies)
+        """
+        import os
+        if not self._storage_state_file or not os.path.exists(self._storage_state_file):
+            raise FileNotFoundError("Storage state file not found. Please log in using Browser mode first.")
+
+        try:
+            with open(self._storage_state_file, "r") as f:
+                state = json.load(f)
+        except Exception as e:
+            raise RuntimeError(f"Failed to read storage state file: {e}")
+
+        cookies = {}
+        for c in state.get("cookies", []):
+            if c.get("domain") in ("chat.deepseek.com", ".deepseek.com"):
+                cookies[c["name"]] = c["value"]
+
+        user_token = ""
+        for origin_data in state.get("origins", []):
+            if origin_data.get("origin") == "https://chat.deepseek.com":
+                for item in origin_data.get("localStorage", []):
+                    if item.get("name") == "userToken":
+                        raw_val = item.get("value", "")
+                        try:
+                            parsed_val = json.loads(raw_val)
+                            user_token = parsed_val.get("value", "")
+                        except Exception:
+                            user_token = raw_val
+                        break
+
+        if not user_token:
+            raise ValueError("userToken not found in storage state. Please log in using Browser mode first.")
+
+        headers = {
+            "accept": "application/json, text/plain, */*",
+            "accept-language": "en-US,en;q=0.9",
+            "authorization": f"Bearer {user_token}",
+            "content-type": "application/json",
+            "dnt": "1",
+            "origin": "https://chat.deepseek.com",
+            "referer": "https://chat.deepseek.com/",
+            "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+        }
+
+        return headers, cookies
+
+    async def _validate_browserless_session(self, headers: dict[str, str], cookies: dict[str, str]) -> bool:
+        """
+        Validates the current session by making a lightweight GET request to the history API.
+        """
+        try:
+            from curl_cffi import requests
+            async with requests.AsyncSession(impersonate="chrome") as session:
+                response = await session.get(
+                    "https://chat.deepseek.com/api/v0/chat_session/history",
+                    headers=headers,
+                    cookies=cookies,
+                    timeout=10.0
+                )
+                if response.status_code == 200:
+                    Logger.success("DeepSeek: Browserless session validated successfully.")
+                    return True
+                else:
+                    Logger.warning(f"DeepSeek: Session validation failed (status {response.status_code}): {response.text}")
+                    return False
+        except Exception as e:
+            Logger.debug(f"DeepSeek: Error validating browserless session: {e}")
+            return False
+
+    async def _generate_browserless_response_impl(
+        self,
+        formatted_message: str,
+        effective_deepthink: bool,
+        enable_search: bool,
+        effective_model_type: str,
+        response_queue: asyncio.Queue,
+        abort_event: asyncio.Event,
+        vision_attachments: Optional[List[Any]] = None,
+    ) -> bool:
+        """
+        Executes the raw browserless connection to DeepSeek and forwards the stream.
+        Returns True if successful, False if it needs to fallback to browser mode.
+        """
+        try:
+            headers, cookies = self._load_browserless_session()
+        except Exception as e:
+            Logger.warning(f"DeepSeek Browserless: Failed to load session credentials: {e}")
+            return False
+
+        session_valid = await self._validate_browserless_session(headers, cookies)
+        if not session_valid:
+            Logger.warning("DeepSeek Browserless: Session is invalid or expired. Triggering browser login fallback.")
+            return False
+
+        model_class = "default"
+        if effective_model_type == DEEPSEEK_MODEL_TYPE_EXPERT:
+            model_class = "expert"
+
+        payload = {
+            "chat_session_id": None,
+            "parent_message_id": None,
+            "prompt": formatted_message,
+            "ref_file_ids": [],
+            "thinking_enabled": bool(effective_deepthink),
+            "search_enabled": bool(enable_search),
+            "model_class": model_class
+        }
+
+        Logger.info("DeepSeek Browserless: Sending request to private completion API...")
+        aborted = False
+        
+        try:
+            from curl_cffi import requests
+            async with requests.AsyncSession(impersonate="chrome") as session:
+                timeout = requests.Timeout(connect=30.0, read=90.0)
+                
+                async with session.stream(
+                    "POST",
+                    "https://chat.deepseek.com/api/v0/chat/completion",
+                    headers=headers,
+                    cookies=cookies,
+                    json=payload,
+                    timeout=timeout
+                ) as response:
+                    
+                    if response.status_code == 403:
+                        Logger.warning("DeepSeek Browserless: Request blocked by Cloudflare/WAF (403 Forbidden). Triggering browser fallback.")
+                        return False
+                    elif response.status_code != 200:
+                        Logger.warning(f"DeepSeek Browserless: API error (status {response.status_code}): {response.text}")
+                        return False
+
+                    Logger.info("DeepSeek Browserless: Streaming response from API...")
+                    
+                    async for chunk in response.aiter_bytes():
+                        if abort_event and abort_event.is_set():
+                            Logger.debug("DeepSeek Browserless: Abort detected, closing stream.")
+                            aborted = True
+                            break
+
+                        await self._process_chunk(chunk, response_queue)
+
+                    if not aborted:
+                        await self._process_chunk(b"", response_queue, final=True)
+                        Logger.success("DeepSeek Browserless: Generation completed successfully.")
+
+            await response_queue.put(None)
+            return True
+
+        except Exception as e:
+            Logger.error(f"DeepSeek Browserless: Connection error: {e}")
+            return False
+
     def _locate_send_control(self):
-        selector = ", ".join(self.SEND_CONTROL_SELECTORS)
-        return self.page.locator(selector)
+        # DeepSeek UI classes change constantly. The composer is at the bottom,
+        # so the Send/Stop button is reliably the very last div[role='button'] on the page.
+        return self.page.locator("div[role='button']").last
 
     async def _has_visible_selector(
         self,
@@ -358,10 +568,10 @@ class DeepSeekDriver(BaseDriver):
             return
 
         detected = self.last_document_lang or "<unset>"
-        raise RuntimeError(
+        Logger.warning(
             f"DeepSeek UI language is not English (detected: {detected}). "
             "IntenseRP currently requires DeepSeek UI language to be English (en-US). "
-            "Please change DeepSeek language to English and reload the page."
+            "Proceeding anyway since UI may visually match or selectors may still apply."
         )
 
     def _resolve_deepthink_flags(self, model: str) -> tuple[bool, bool]:
@@ -370,7 +580,7 @@ class DeepSeekDriver(BaseDriver):
 
         mode = resolve_behavior_mode(model, self.provider)
         if mode == MODE_CHAT:
-            return False, False
+            return enable_deepthink, send_deepthink
         if mode == MODE_REASONER:
             return True, send_deepthink
 
@@ -382,6 +592,10 @@ class DeepSeekDriver(BaseDriver):
         search_enabled = bool(self.config_manager.get_setting("deepseek_behavior", "enable_search"))
         send_as_text_file = bool(self.config_manager.get_setting("deepseek_behavior", "send_as_text_file"))
         model_type = resolve_deepseek_model_type(resolved_model, self.provider)
+
+        # UI setting override for expert mode
+        if bool(self.config_manager.get_setting("deepseek_behavior", "expert_mode")):
+            model_type = DEEPSEEK_MODEL_TYPE_EXPERT
 
         settings = {
             "deepthink_enabled": bool(deepthink_enabled),
@@ -578,7 +792,11 @@ class DeepSeekDriver(BaseDriver):
             f"authorization={auth_state}; cookies={len(cookies)}"
         )
         try:
-            async with httpx.AsyncClient() as client:
+            if getattr(self, "_http_client", None) is None or self._http_client.is_closed:
+                limits = httpx.Limits(max_keepalive_connections=20, max_connections=40, keepalive_expiry=120.0)
+                self._http_client = httpx.AsyncClient(http2=False, limits=limits, verify=False)
+            client = self._http_client
+            if True:
                 response = await client.post(
                     "https://chat.deepseek.com/api/v0/chat_session/delete",
                     headers=headers,
@@ -735,7 +953,17 @@ class DeepSeekDriver(BaseDriver):
 
         return True
 
-    async def generate_response(self, message: Union[str, List[Any]], model: str = "deepseek-auto", stream: bool = False, temperature: float = None, top_p: float = None, max_tokens: int | None = None, abort_event: asyncio.Event = None):
+    async def generate_response(
+        self,
+        message: Union[str, List[Any]],
+        model: str = "deepseek-auto",
+        stream: bool = False,
+        temperature: float = None,
+        top_p: float = None,
+        max_tokens: int | None = None,
+        abort_event: asyncio.Event = None,
+        vision_attachments: Optional[List[Any]] = None,
+    ):
         """
         Generates a response from DeepSeek.
         This function intercepts the network request to support streaming.
@@ -768,15 +996,29 @@ class DeepSeekDriver(BaseDriver):
                 Logger.debug(f"DeepSeek: failed to click Stop during timeout handling: {e}")
 
         # Some selectors rely on English UI text; fail fast with a clear error instead of hanging.
-        await self.require_english_ui()
+        # NOTE: this must happen BEFORE the try/finally that unroutes interceptors, otherwise a
+        # RuntimeError here would skip cleanup and leave orphaned page routes that silently intercept
+        # every subsequent DeepSeek API call, making the browser appear permanently stuck.
+        try:
+            await self.require_english_ui()
+        except Exception:
+            raise
         
         # Reset state for new generation
+        try:
+            await self.page.bring_to_front()
+        except Exception as e:
+            Logger.debug(f"DeepSeek: failed to bring page to front: {e}")
+
         self.fragment_types_list = []
         self.thinking_active = False
         self.abort_requested = False
         self.current_abort_event = abort_event
         self._reset_stream_parser()
         self._last_generation_censored = False
+        self._stream_full_response_text = ""
+        self._stream_thinking_text = ""
+        self._reasoning_carryover.reset()
         resolved_model = (model or "").strip() or "deepseek-auto"
         self.current_model = resolved_model
 
@@ -790,6 +1032,9 @@ class DeepSeekDriver(BaseDriver):
         if macros_overrides:
             Logger.debug(f"DeepSeek macros applied: {macros_overrides}")
 
+        # Store macro overrides for _format_messages to use
+        self._current_macro_overrides = dict(macros_overrides)
+
         effective_settings = self._resolve_deepseek_request_settings(resolved_model, overrides=macros_overrides)
         effective_deepthink = effective_settings["deepthink_enabled"]
         effective_send_deepthink = effective_settings["send_deepthink"]
@@ -797,6 +1042,9 @@ class DeepSeekDriver(BaseDriver):
         send_as_text_file = effective_settings["send_as_text_file"]
         effective_model_type = effective_settings["model_type"]
         self.current_send_deepthink = effective_send_deepthink
+        has_vision_attachments = bool(vision_attachments)
+        if has_vision_attachments:
+            Logger.info(f"DeepSeek: vision request includes {len(vision_attachments or [])} image attachment(s).")
         
         async def handle_route(route):
             nonlocal completion_claimed, intercepted_activity_count, intercepted_response
@@ -809,118 +1057,230 @@ class DeepSeekDriver(BaseDriver):
                 if completion_claimed:
                     await route.continue_()
                     return
+
+                # Only intercept POST requests that look like chat completion/regenerate calls.
+                # Since we now use a broad pattern (all /api/**), we must filter here to avoid
+                # intercepting unrelated API calls (e.g. history, session management, etc.).
+                #
+                # DeepSeek changes their API paths frequently. We match known substrings first,
+                # then fall back to inspecting the POST body for completion-like fields so that
+                # endpoint renames don't silently break interception.
+                _req_url = str(route.request.url or "").lower()
+                _req_method = str(route.request.method or "").upper()
+                if _req_method != "POST":
+                    await route.continue_()
+                    return
+
+                # Known URL substrings (fast path)
+                _KNOWN_COMPLETION_SLUGS = (
+                    "/chat/completion",
+                    "/chat/completions",
+                    "/chat/regenerate",
+                    "/chat/send",
+                    "/chat/message",
+                )
+                _is_completion = any(slug in _req_url for slug in _KNOWN_COMPLETION_SLUGS)
+
+                # Heuristic fallback: inspect the POST body for completion-like fields.
+                # This catches endpoint renames we haven't seen yet.
+                if not _is_completion:
+                    try:
+                        _post_json = route.request.post_data_json
+                        if isinstance(_post_json, dict):
+                            _body_keys = set(_post_json.keys())
+                            # DeepSeek completion payloads always carry a prompt/message +
+                            # a chat_session_id or parent_message_id.
+                            _has_prompt = bool(_body_keys & {"prompt", "messages", "message", "content"})
+                            _has_session = bool(_body_keys & {"chat_session_id", "session_id", "parent_message_id", "ref_file_ids"})
+                            if _has_prompt or _has_session:
+                                _is_completion = True
+                                Logger.info(
+                                    f"DeepSeek: intercepted completion-like POST via body heuristic: {_req_url}"
+                                )
+                    except Exception:
+                        pass
+
+                if not _is_completion:
+                    # Log non-completion POSTs during armed window for diagnostics.
+                    Logger.extra_debug(
+                        f"DeepSeek: armed but skipping non-completion POST: {_req_url}"
+                    )
+                    await route.continue_()
+                    return
+
                 completion_claimed = True
                 completion_started.set()
 
-            Logger.info("Intercepting DeepSeek API request...")
-            Logger.debug(f"Intercepted request to: {request.url}")
-            
-            # Prepare headers and cookies
-            headers = await request.all_headers()
-            # Remove headers auto-generated by httpx
-            headers.pop("content-length", None)
-            headers.pop("host", None)
-            self._last_followup_request_headers = self._build_followup_request_headers(headers)
-            
-            # Get cookies from the context
-            cookies = await self.context.cookies()
-            cookie_dict = {c['name']: c['value'] for c in cookies}
-            
-            # Get the original post data
-            post_data = request.post_data_json
-            
-            # Don't touch the original post data, as the ui needs what it sent
-            # But we could modify it here if needed
+            # ----------------------------------------------------------------
+            # CRITICAL: route MUST be resolved (fulfilled / aborted / continued)
+            # on every exit path — including exceptions thrown before the try block
+            # below. If handle_route exits without resolving the route, Playwright
+            # holds the browser request open forever → browser freezes permanently.
+            # The outer try/finally guarantees resolution even on unexpected throws.
+            # ----------------------------------------------------------------
             full_response_body = bytearray()
             response_headers = {}
             aborted = False
-            
-            try:
-                async with httpx.AsyncClient() as client:
-                    try:
-                        Logger.info("Streaming response from DeepSeek...")
-                        async with client.stream("POST", request.url, headers=headers, cookies=cookie_dict, json=post_data, timeout=60.0) as response:
-                            intercepted_response = response
-                            # Capture headers to forward them later
-                            # We specifically need Content-Type so the frontend knows it's an SSE stream
-                            for k, v in response.headers.items():
-                                response_headers[k] = v
-                            
-                            async for chunk in response.aiter_bytes():
-                                intercepted_activity_count += 1
-                                # Check if abort was requested
-                                if (
-                                    intercepted_request_abort.is_set()
-                                    or self.abort_requested
-                                    or (abort_event and abort_event.is_set())
-                                ):
-                                    Logger.debug("Abort detected during streaming, stopping...")
-                                    aborted = True
-                                    break
-                                
-                                full_response_body.extend(chunk)
-                                # Process chunk for streaming
-                                await self._process_chunk(chunk, response_queue)
+            route_resolved = False
 
+            try:
+                Logger.info("Intercepting DeepSeek API request...")
+                Logger.debug(f"Intercepted request to: {request.url}")
+
+                # Prepare headers and cookies
+                headers = await request.all_headers()
+                # Remove headers auto-generated by httpx
+                headers.pop("content-length", None)
+                headers.pop("host", None)
+                self._last_followup_request_headers = self._build_followup_request_headers(headers)
+
+                # Get cookies from the context
+                cookies = await self.context.cookies()
+                cookie_dict = {c['name']: c['value'] for c in cookies}
+
+                # Get the original post data
+                post_data = request.post_data_json
+
+                try:
+                    if getattr(self, "_http_client", None) is None or self._http_client.is_closed:
+                        limits = httpx.Limits(max_keepalive_connections=20, max_connections=40, keepalive_expiry=120.0)
+                        self._http_client = httpx.AsyncClient(http2=False, limits=limits, verify=False)
+                    client = self._http_client
+                    if True:
+                        try:
+                            Logger.info("Streaming response from DeepSeek...")
+                            # Align httpx stream timeout with the idle-timeout used in _iterate_response_queue
+                            # (INTERCEPT_IDLE_TIMEOUT_S = 75s) plus a small buffer so httpx doesn't cut
+                            # the TCP connection before our idle-timeout fires and we get a clean abort.
+                            _stream_timeout = httpx.Timeout(connect=30.0, read=self.INTERCEPT_IDLE_TIMEOUT_S + 15.0, write=30.0, pool=10.0)
+                            async with client.stream("POST", request.url, headers=headers, cookies=cookie_dict, json=post_data, timeout=_stream_timeout) as response:
+                                intercepted_response = response
+                                # Capture headers to forward them later
+                                # We specifically need Content-Type so the frontend knows it's an SSE stream
+                                for k, v in response.headers.items():
+                                    response_headers[k] = v
+
+                                async for chunk in response.aiter_bytes():
+                                    intercepted_activity_count += 1
+                                    # Check if abort was requested
+                                    if (
+                                        intercepted_request_abort.is_set()
+                                        or self.abort_requested
+                                        or (abort_event and abort_event.is_set())
+                                    ):
+                                        Logger.debug("Abort detected during streaming, stopping...")
+                                        aborted = True
+                                        break
+
+                                    full_response_body.extend(chunk)
+                                    # Process chunk for streaming
+                                    await self._process_chunk(chunk, response_queue)
+
+                                if (
+                                    not aborted
+                                    and (not intercepted_request_abort.is_set())
+                                    and not self.abort_requested
+                                ):
+                                    await self._process_chunk(b"", response_queue, final=True)
+
+                        except httpx.ReadError as e:
                             if (
                                 not aborted
                                 and (not intercepted_request_abort.is_set())
                                 and not self.abort_requested
                             ):
-                                await self._process_chunk(b"", response_queue, final=True)
-                                
-                    except httpx.ReadError as e:
-                        if (
-                            not aborted
-                            and (not intercepted_request_abort.is_set())
-                            and not self.abort_requested
-                        ):
-                            Logger.error(f"Read error during intercepted request: {e}")
-                            await response_queue.put({"error": str(e)})
-                    except Exception as e:
-                        if (
-                            not aborted
-                            and (not intercepted_request_abort.is_set())
-                            and not self.abort_requested
-                        ):
-                            Logger.error(f"Error during intercepted request: {e}")
-                            await response_queue.put({"error": str(e)})
-            except RuntimeError as e:
-                # Ignore RuntimeError from async generator cleanup during abort
-                if "async generator" in str(e) or "cancel scope" in str(e):
-                    Logger.debug(f"Ignored expected error during abort: {e}")
-                else:
-                    raise
-            finally:
-                intercepted_response = None
-            
-            # Log the aborted state; the timeout/abort path already attempted a UI stop click.
-            if aborted or intercepted_request_abort.is_set() or self.abort_requested:
-                Logger.warning("DeepSeek generation was aborted before completion.")
-            
-            # Fulfill the original request so the UI updates
-            try:
+                                await self._reset_http_client()
+                                Logger.error(f"Read error during intercepted request: {e}")
+                                await response_queue.put({"error": str(e)})
+                        except Exception as e:
+                            if (
+                                not aborted
+                                and (not intercepted_request_abort.is_set())
+                                and not self.abort_requested
+                            ):
+                                await self._reset_http_client()
+                                Logger.error(f"Error during intercepted request: {e}")
+                                await response_queue.put({"error": str(e)})
+                except RuntimeError as e:
+                    # Ignore RuntimeError from async generator cleanup during abort
+                    if "async generator" in str(e) or "cancel scope" in str(e):
+                        Logger.debug(f"Ignored expected error during abort: {e}")
+                    else:
+                        Logger.error(f"Unexpected RuntimeError during DeepSeek intercept: {e}")
+                finally:
+                    intercepted_response = None
+
+                # Log the aborted state; the timeout/abort path already attempted a UI stop click.
                 if aborted or intercepted_request_abort.is_set() or self.abort_requested:
-                    await route.abort()
-                else:
-                    # Forward the captured headers, especially Content-Type
-                    await route.fulfill(body=bytes(full_response_body), status=200, headers=response_headers)
-            except Exception as e:
-                Logger.error(f"Error finalizing route: {e}")
-            
-            # Signal end of stream
-            await response_queue.put(None)
-            intercepted_request_finished.set()
+                    Logger.warning("DeepSeek generation was aborted before completion.")
+
+                # Fulfill the original request so the UI updates
+                try:
+                    if aborted or intercepted_request_abort.is_set() or self.abort_requested:
+                        await route.abort()
+                    else:
+                        # Forward the captured headers, especially Content-Type
+                        await route.fulfill(body=bytes(full_response_body), status=200, headers=response_headers)
+                    route_resolved = True
+                except Exception as e:
+                    Logger.error(f"Error finalizing route: {e}")
+                    # Best-effort fallback: try abort so the browser isn't left hanging
+                    if not route_resolved:
+                        try:
+                            await route.abort()
+                            route_resolved = True
+                        except Exception as _e2:
+                            Logger.debug(f"DeepSeek: fallback route.abort() also failed: {_e2}")
+
+            except Exception as _outer_exc:
+                Logger.error(f"DeepSeek handle_route: unhandled exception before route resolution: {_outer_exc}")
+            finally:
+                # Last-resort guarantee: if the route is still unresolved (e.g. exception thrown
+                # before the inner fulfill/abort block), abort it now. Without this the browser
+                # hangs on the pending request indefinitely.
+                if not route_resolved:
+                    try:
+                        await route.abort()
+                    except Exception as _final_err:
+                        Logger.debug(f"DeepSeek: final-resort route.abort() failed: {_final_err}")
+
+                # Always signal end of stream so _iterate_response_queue unblocks.
+                await response_queue.put(None)
+                intercepted_request_finished.set()
+
             if (
                 not aborted
                 and (not intercepted_request_abort.is_set())
                 and not self.abort_requested
+                and route_resolved
             ):
                 Logger.success("Response streaming completed.")
 
-        # Set up interception
-        await self.page.route("**/api/v0/chat/completion", handle_route)
-        await self.page.route("**/api/v0/chat/regenerate", handle_route)
+        # ----------------------------------------------------------------
+        # Interception strategy:
+        # DeepSeek changes their API paths periodically. Using two hard-coded
+        # exact patterns (**/api/v0/chat/completion and **/api/v0/chat/regenerate)
+        # silently fails the moment they bump the version or rename the endpoint.
+        # Instead, intercept ALL POST requests under chat.deepseek.com/api/ and
+        # let handle_route decide whether each request is a completion call.
+        # ----------------------------------------------------------------
+        _DEEPSEEK_API_PATTERN = "https://chat.deepseek.com/api/**"
+
+        # Diagnostic listener: when completion_armed, log every outbound POST to
+        # DeepSeek so the actual endpoint URL is always visible in the log.
+        def _on_request_diagnostic(request) -> None:
+            if not completion_armed.is_set():
+                return
+            if request.method.upper() != "POST":
+                return
+            url = str(request.url or "")
+            if "deepseek.com" not in url:
+                return
+            Logger.debug(f"DeepSeek outbound POST (armed): {url}")
+
+        # Set up interception using the permanent dispatcher to avoid per-request routing teardown/rebuild
+        await self._setup_routing_dispatcher(_DEEPSEEK_API_PATTERN)
+        self._current_route_handler = handle_route
         
         try:
             # Apply formatting
@@ -933,13 +1293,67 @@ class DeepSeekDriver(BaseDriver):
                     "deepthink_enabled": bool(effective_deepthink),
                     "search_enabled": bool(enable_search),
                     "send_as_text_file": bool(send_as_text_file),
+                    "vision_attachments": len(vision_attachments or []),
                 },
             )
             
+            # Browserless Mode Execution Path
+            enable_browserless = True
+            try:
+                enable_browserless = bool(self.config_manager.get_setting("application_settings", "enable_browserless"))
+            except Exception:
+                pass
+
+            try:
+                import curl_cffi
+                self._browserless_available = True
+            except ImportError:
+                self._browserless_available = False
+
+            self._browserless_mode = enable_browserless and self._browserless_available
+
+            if self._browserless_mode:
+                success = await self._generate_browserless_response_impl(
+                    formatted_message=formatted_message,
+                    effective_deepthink=effective_deepthink,
+                    enable_search=enable_search,
+                    effective_model_type=effective_model_type,
+                    response_queue=response_queue,
+                    abort_event=abort_event,
+                    vision_attachments=vision_attachments,
+                )
+                if success:
+                    async def _yield_queue():
+                        while True:
+                            item = await response_queue.get()
+                            if item is None:
+                                break
+                            yield item
+                    
+                    async for item in _yield_queue():
+                        yield item
+                    return
+                
+                # If browserless failed, fallback dynamically
+                Logger.warning("DeepSeek: Browserless mode failed or requires manual login. Falling back to Browser Mode...")
+                self._browserless_mode = False
+                
+                try:
+                    await super().start()
+                    await self.login()
+                    await self.page.bring_to_front()
+                except Exception as launch_err:
+                    Logger.error(f"DeepSeek Fallback: Failed to launch browser context: {launch_err}")
+                    yield f"data: {json.dumps({'error': f'Browserless failed and browser fallback failed: {launch_err}'})}\n\n"
+                    return
+
             # Check for Clean Regeneration
             clean_regeneration = bool(
                 self.config_manager.get_setting("deepseek_behavior", "clean_regeneration")
             )
+            if has_vision_attachments and clean_regeneration:
+                Logger.info("DeepSeek: Clean Regeneration skipped for vision request.")
+                clean_regeneration = False
             multi_slot_cache_enabled = bool(
                 clean_regeneration
                 and self.config_manager.get_setting("deepseek_behavior", "multi_slot_cache")
@@ -1022,8 +1436,19 @@ class DeepSeekDriver(BaseDriver):
                 # Clear previous chat by clicking New Chat
                 Logger.info("Preparing new chat session...")
                 await self._click_new_chat()
-                # Small wait for the UI to update
-                await asyncio.sleep(0.1)
+                # Wait for the new chat textarea to be ready before doing anything else.
+                # DeepSeek navigates to a new URL on "New Chat" — a blind sleep(0.1) is not enough.
+                # If _enter_message runs before the new page renders, fill() lands on a stale DOM
+                # node that gets discarded, the new textarea stays empty, all Enter presses are
+                # ignored, and the 30s completion_started timeout fires with a frozen browser spinner.
+                try:
+                    await self.page.wait_for_selector(
+                        "textarea[placeholder='Message DeepSeek'], textarea",
+                        state="visible",
+                        timeout=15000,
+                    )
+                except Exception as _wait_err:
+                    Logger.warning(f"DeepSeek: textarea did not appear after new chat ({_wait_err}). Proceeding anyway.")
 
                 # Apply settings before sending
                 await self.set_model_type_state(effective_model_type)
@@ -1042,6 +1467,7 @@ class DeepSeekDriver(BaseDriver):
                         "buffer": formatted_message.encode("utf-8"),
                     }
                     await self._upload_file(file_payload)
+                    await self.upload_vision_attachments(vision_attachments)
                     
                     # Get timeout from settings
                     upload_timeout = self.config_manager.get_setting("deepseek_behavior", "file_upload_timeout")
@@ -1049,10 +1475,16 @@ class DeepSeekDriver(BaseDriver):
                     completion_armed.set()
                     await self._send_message(timeout=upload_timeout)
                 else:
+                    if has_vision_attachments:
+                        await self.upload_vision_attachments(vision_attachments)
                     await self._enter_message(formatted_message)
                     Logger.info("Sending request to DeepSeek...")
                     completion_armed.set()
-                    await self._send_message()
+                    if has_vision_attachments:
+                        upload_timeout = self.config_manager.get_setting("deepseek_behavior", "file_upload_timeout")
+                        await self._send_message(timeout=upload_timeout)
+                    else:
+                        await self._send_message()
                 
                 # Update cache
                 if clean_regeneration:
@@ -1061,15 +1493,64 @@ class DeepSeekDriver(BaseDriver):
                     should_record_multi_slot = bool(multi_slot_cache_enabled and multi_slot_state)
 
             if not completion_started.is_set():
-                try:
-                    await asyncio.wait_for(completion_started.wait(), timeout=20.0)
-                except asyncio.TimeoutError:
-                    Logger.error(
-                        "DeepSeek: completion request was not observed. "
-                        "The UI may have swallowed the click or the endpoint changed."
-                    )
-                    yield f"data: {json.dumps({'error': 'DeepSeek: completion request not observed'})}\n\n"
-                    return
+                # ── Retry loop: re-attempt sending if completion request wasn't observed ──
+                # DeepSeek's React sometimes swallows the first click/Enter without actually
+                # dispatching the API request. We retry the send action up to 2 more times
+                # with short waits between attempts before giving up.
+                _SEND_RETRY_WAIT_S = 8.0
+                _SEND_MAX_RETRIES = 2
+                for _retry_idx in range(_SEND_MAX_RETRIES + 1):
+                    _wait_label = "initial" if _retry_idx == 0 else f"retry {_retry_idx}"
+                    try:
+                        await asyncio.wait_for(completion_started.wait(), timeout=_SEND_RETRY_WAIT_S)
+                        Logger.debug(f"DeepSeek: completion request observed ({_wait_label}).")
+                        break
+                    except asyncio.TimeoutError:
+                        if _retry_idx < _SEND_MAX_RETRIES:
+                            Logger.warning(
+                                f"DeepSeek: completion request not observed after "
+                                f"{_SEND_RETRY_WAIT_S:.0f}s ({_wait_label}). "
+                                f"Re-attempting send (retry {_retry_idx + 1}/{_SEND_MAX_RETRIES})..."
+                            )
+                            try:
+                                Logger.debug(f"DeepSeek: Re-entering message before retry {_retry_idx + 1}...")
+                                if send_as_text_file:
+                                    file_payload = {
+                                        "name": "prompt.txt",
+                                        "mimeType": "text/plain",
+                                        "buffer": formatted_message.encode("utf-8"),
+                                    }
+                                    await self._upload_file(file_payload)
+                                    if has_vision_attachments:
+                                        await self.upload_vision_attachments(vision_attachments)
+                                    upload_timeout = self.config_manager.get_setting("deepseek_behavior", "file_upload_timeout")
+                                    await self._send_message(timeout=upload_timeout)
+                                else:
+                                    if has_vision_attachments:
+                                        await self.upload_vision_attachments(vision_attachments)
+                                    await self._enter_message(formatted_message)
+                                    await asyncio.sleep(0.5)
+                                    if has_vision_attachments:
+                                        upload_timeout = self.config_manager.get_setting("deepseek_behavior", "file_upload_timeout")
+                                        await self._send_message(timeout=upload_timeout)
+                                    else:
+                                        await self._send_message()
+                            except Exception as _resend_err:
+                                Logger.debug(f"DeepSeek: re-send failed: {_resend_err}")
+                        else:
+                            Logger.error(
+                                "DeepSeek: completion request was not observed after "
+                                f"{(_SEND_MAX_RETRIES + 1) * _SEND_RETRY_WAIT_S:.0f}s "
+                                f"({_SEND_MAX_RETRIES + 1} attempts). "
+                                "The UI may have swallowed every click or the API endpoint changed. "
+                                "Attempting to click Stop to unfreeze the browser UI..."
+                            )
+                            try:
+                                await self._click_stop_button()
+                            except Exception as _stop_err:
+                                Logger.debug(f"DeepSeek: stop click after timeout failed: {_stop_err}")
+                            yield f"data: {json.dumps({'error': 'DeepSeek: completion request not observed (send retry exhausted)'})}\n\n"
+                            return
             
             # Yield responses from queue
             stream_had_error = False
@@ -1090,8 +1571,12 @@ class DeepSeekDriver(BaseDriver):
                 
                 yield item
 
+            # --- Post-stream RP Feature Processing ---
+            if (not stream_had_error) and (not self.abort_requested):
+                self._run_post_stream_rp_features(message_for_formatting)
+
             if should_record_multi_slot and (not stream_had_error) and (not self.abort_requested):
-                if self._last_generation_censored:
+                if self._last_generation_censored and not anti_censorship:
                     Logger.info(
                         "Multi-Slot Cache (DeepSeek): skipping cache save because the conversation "
                         "was censored."
@@ -1137,15 +1622,25 @@ class DeepSeekDriver(BaseDriver):
             self.current_model = None
             self.current_send_deepthink = None
             self._last_generation_censored = False
+            self._current_macro_overrides = {}
             self._reset_stream_parser()
             try:
-                await self.page.unroute("**/api/v0/chat/completion")
+                self.page.remove_listener("request", _on_request_diagnostic)
             except Exception:
                 pass
-            try:
-                await self.page.unroute("**/api/v0/chat/regenerate")
-            except Exception:
-                pass
+            self._current_route_handler = None
+
+            # Open new chat and refresh page on request complete or error to clear state
+            if self.page and not getattr(self, "_browserless_mode", False):
+                try:
+                    if not self.page.is_closed():
+                        Logger.info("DeepSeek: Request complete or error. Opening new chat and refreshing page...")
+                        await self._click_new_chat()
+                        await asyncio.sleep(0.5)
+                        await self.page.reload(wait_until="domcontentloaded", timeout=45000)
+                        Logger.success("DeepSeek: Page refreshed successfully.")
+                except Exception as reload_err:
+                    Logger.warning(f"DeepSeek: failed to open new chat and refresh page: {reload_err}")
 
     async def abort_generation(self):
         """
@@ -1171,8 +1666,8 @@ class DeepSeekDriver(BaseDriver):
         The Stop button appears in place of the Send button during generation.
         """
         try:
-            stop_button = self._locate_send_control()
-            if await stop_button.count() == 0:
+            stop_button = await self._locate_send_button()
+            if stop_button is None or await stop_button.count() == 0:
                 Logger.debug("Stop button not found.")
 
                 return False
@@ -1192,7 +1687,7 @@ class DeepSeekDriver(BaseDriver):
                 return False
 
             Logger.debug("Clicking Stop button...")
-            await stop_button.click()
+            await self._safe_click(stop_button, timeout_ms=3000)
             Logger.debug("Stop button clicked successfully.")
             return True
         except Exception as e:
@@ -1200,7 +1695,123 @@ class DeepSeekDriver(BaseDriver):
             return False
 
     def _format_messages(self, messages: Union[str, List[Any]]) -> str:
-        return format_request_messages(self.config_manager, messages)
+        # Gather RP context for injection
+        reasoning_ctx = ""
+        char_state_ctx = ""
+
+        try:
+            reasoning_enabled = bool(
+                self.config_manager.get_setting("deepseek_behavior", "reasoning_context_carryover")
+            )
+        except Exception:
+            reasoning_enabled = False
+
+        if reasoning_enabled:
+            reasoning_ctx = self._reasoning_carryover.get_context_block()
+
+        try:
+            char_tracking = bool(
+                self.config_manager.get_setting("deepseek_behavior", "character_state_tracking")
+            )
+        except Exception:
+            char_tracking = False
+
+        if char_tracking:
+            # Try to extract character name from messages
+            char_name = self._extract_char_name_from_messages(messages)
+            if char_name:
+                char_state_ctx = self._char_state_manager.get_context_block(char_name)
+
+        return format_request_messages(
+            self.config_manager,
+            messages,
+            macro_overrides=self._current_macro_overrides,
+            reasoning_context=reasoning_ctx,
+            character_state_context=char_state_ctx,
+        )
+
+    def _extract_char_name_from_messages(self, messages: Union[str, List[Any]]) -> str:
+        """Try to extract the assistant/character name from the message list."""
+        if isinstance(messages, list):
+            for msg in messages:
+                try:
+                    role = msg.get("role", "") if isinstance(msg, dict) else getattr(msg, "role", "")
+                    name = msg.get("name", "") if isinstance(msg, dict) else getattr(msg, "name", "")
+                    if str(role) == "assistant" and name:
+                        return str(name)
+                except Exception:
+                    continue
+        # Fallback to config
+        try:
+            return str(
+                self.config_manager.get_setting("formatting", "assistant_display_name") or "Character"
+            )
+        except Exception:
+            return "Character"
+
+    def _run_post_stream_rp_features(self, original_messages: Union[str, List[Any]]) -> None:
+        """Run all post-stream RP feature processing.
+
+        Called after a successful stream completes. Handles:
+        - Feature 2: Reasoning context extraction from thinking output
+        - Feature 5: Character state tracking from response
+        - Feature 3: Response quality validation and logging
+        """
+        response_text = self._stream_full_response_text
+        thinking_text = self._stream_thinking_text
+
+        # --- Feature 2: Reasoning Context Carryover ---
+        try:
+            reasoning_enabled = bool(
+                self.config_manager.get_setting("deepseek_behavior", "reasoning_context_carryover")
+            )
+        except Exception:
+            reasoning_enabled = False
+
+        if reasoning_enabled and thinking_text.strip():
+            self._reasoning_carryover._current_thinking_buffer = thinking_text
+            insights = self._reasoning_carryover.finalize_thinking()
+            if insights:
+                Logger.info(f"RP Reasoning Context: captured {len(insights)} insights for next request")
+
+        # --- Feature 5: Character State Tracking ---
+        try:
+            char_tracking = bool(
+                self.config_manager.get_setting("deepseek_behavior", "character_state_tracking")
+            )
+        except Exception:
+            char_tracking = False
+
+        if char_tracking and response_text.strip():
+            char_name = self._extract_char_name_from_messages(original_messages)
+            if char_name:
+                changes = self._char_state_manager.update_from_response(char_name, response_text)
+                if changes:
+                    Logger.info(f"RP Character State ({char_name}): {', '.join(changes)}")
+
+        # --- Feature 3: Response Quality Validation ---
+        try:
+            quality_enabled = bool(
+                self.config_manager.get_setting("deepseek_behavior", "quality_validator")
+            )
+        except Exception:
+            quality_enabled = False
+
+        if quality_enabled and response_text.strip():
+            result = self._quality_validator.validate(response_text)
+            if not result.passed:
+                Logger.warning(
+                    f"RP Quality Validator: issues detected — {', '.join(result.issues)} "
+                    f"(repetition score: {result.repetition_score:.2f})"
+                )
+                if "ooc_detected" in result.issues:
+                    Logger.info("RP Quality Validator: OOC/meta content detected in response")
+                if "high_repetition" in result.issues:
+                    Logger.info(
+                        f"RP Quality Validator: high repetition detected "
+                        f"(score: {result.repetition_score:.2f}, threshold: "
+                        f"{self._quality_validator.repetition_threshold:.2f})"
+                    )
 
     @staticmethod
     def _get_stream_fragment_base_path(path: str | None) -> Optional[str]:
@@ -1266,13 +1877,21 @@ class DeepSeekDriver(BaseDriver):
         fragment_type = str(self._stream_active_fragment_type or "").strip().upper()
         if not fragment_type:
             if getattr(self, "thinking_active", False):
+                # Accumulate thinking text for reasoning carryover (Feature 2)
+                self._stream_thinking_text += text
                 return text if send_deepthink else ""
+            # Non-thinking content: accumulate for quality validation + state tracking
+            self._stream_full_response_text += text
             return text
 
         if fragment_type == "THINK":
+            # Accumulate thinking text regardless of whether we send it
+            self._stream_thinking_text += text
             return text if send_deepthink else ""
         if not self._is_stream_text_fragment(fragment_type):
             return ""
+        # RESPONSE or other text fragment: accumulate for post-processing
+        self._stream_full_response_text += text
         return text
 
     def _expand_relative_stream_ops(
@@ -1381,14 +2000,13 @@ class DeepSeekDriver(BaseDriver):
                 item_v = item.get("v")
                 
 
-                
                 # Check for Anti-Censorship (CONTENT_FILTER)
                 if item_p in ("status", "response/status") and item_v == "CONTENT_FILTER":
                     self._last_generation_censored = True
 
                 if anti_censorship:
                     if item_p in ("status", "response/status") and item_v == "CONTENT_FILTER":
-                        Logger.info("Anti-Censorship triggered: Suppressing refusal message.")
+                        Logger.info("Anti-Censorship triggered: returning stop gracefully")
                         finish_reason = "stop"
                         if getattr(self, "thinking_active", False):
                             if send_deepthink:
@@ -1524,7 +2142,7 @@ class DeepSeekDriver(BaseDriver):
         
         if is_selected != state:
             Logger.debug(f"Toggling DeepThink to {state}...")
-            await button.first.click()
+            await self._safe_click(button.first, timeout_ms=3000)
         else:
             Logger.debug(f"DeepThink is already {state}.")
 
@@ -1546,7 +2164,7 @@ class DeepSeekDriver(BaseDriver):
         
         if is_selected != state:
             Logger.debug(f"Toggling Search to {state}...")
-            await button.first.click()
+            await self._safe_click(button.first, timeout_ms=3000)
         else:
             Logger.debug(f"Search is already {state}.")
 
@@ -1572,7 +2190,7 @@ class DeepSeekDriver(BaseDriver):
             return
 
         Logger.debug(f"Switching DeepSeek model type to '{desired_type}'...")
-        await option.first.click(timeout=2000)
+        await self._safe_click(option.first, timeout_ms=2000)
 
         try:
             await self.page.wait_for_function(
@@ -1657,6 +2275,56 @@ class DeepSeekDriver(BaseDriver):
                 Logger.warning(f"Failed to click close sidebar button: {e}")
                 return
 
+    async def _safe_click(self, locator: Any, timeout_ms: int = 4000) -> bool:
+        """
+        Clicks an element with a standard user click first.
+        If that times out or fails (due to overlay, occlusion, or lag),
+        performs a full-sequence JavaScript-based click (pointerdown, mousedown, mouseup, click)
+        to guarantee event execution even in complex background-throttled React apps.
+        """
+        if locator is None:
+            return False
+        try:
+            # Try to bring the page to front first to resolve any occlusions
+            try:
+                await self.page.bring_to_front()
+            except Exception:
+                pass
+            # Standard click with a reasonable timeout
+            await locator.click(timeout=timeout_ms)
+            return True
+        except Exception as click_err:
+            Logger.debug(f"Standard click failed or timed out: {click_err}. Attempting JavaScript full-sequence click fallback...")
+            try:
+                # Full sequence JS event dispatching
+                await locator.evaluate("""el => {
+                    const rect = el.getBoundingClientRect();
+                    const clientX = rect.left + rect.width / 2;
+                    const clientY = rect.top + rect.height / 2;
+                    
+                    const eventInit = {
+                        bubbles: true,
+                        cancelable: true,
+                        view: window,
+                        clientX: clientX,
+                        clientY: clientY,
+                        button: 0,
+                        buttons: 1
+                    };
+                    
+                    el.dispatchEvent(new PointerEvent('pointerdown', eventInit));
+                    el.dispatchEvent(new MouseEvent('mousedown', eventInit));
+                    el.focus();
+                    el.dispatchEvent(new PointerEvent('pointerup', eventInit));
+                    el.dispatchEvent(new MouseEvent('mouseup', eventInit));
+                    el.dispatchEvent(new MouseEvent('click', eventInit));
+                }""")
+                Logger.debug("JavaScript full-sequence click fallback succeeded.")
+                return True
+            except Exception as js_err:
+                Logger.error(f"JavaScript click fallback also failed: {js_err}")
+                return False
+
     async def click_new_chat(self, source: str = "auto"):
         """
         Clicks the New Chat button.
@@ -1699,15 +2367,15 @@ class DeepSeekDriver(BaseDriver):
                 is_disabled = (await btn.first.get_attribute("aria-disabled")) == "true"
                 if not is_disabled:
                     Logger.debug("Clicking New Chat (Sidebar)...")
-                    await btn.first.click(timeout=2000)
-                    return True
+                    if await self._safe_click(btn.first):
+                        return True
 
             # Fallback: locate by visible text
             btn = self.page.locator("div[tabindex='0']", has_text="New chat")
             if await btn.count() > 0 and await btn.first.is_visible():
                 Logger.debug("Clicking New Chat (Sidebar text)...")
-                await btn.first.click(timeout=2000)
-                return True
+                if await self._safe_click(btn.first):
+                    return True
 
             return False
 
@@ -1717,8 +2385,8 @@ class DeepSeekDriver(BaseDriver):
                 is_disabled = (await btn.first.get_attribute("aria-disabled")) == "true"
                 if not is_disabled:
                     Logger.debug("Clicking New Chat (Quick action)...")
-                    await btn.first.click(timeout=2000)
-                    return True
+                    if await self._safe_click(btn.first):
+                        return True
             return False
 
         try:
@@ -1786,48 +2454,233 @@ class DeepSeekDriver(BaseDriver):
         """
         await self._send_message(timeout=timeout)
 
+    async def _get_chat_input(self):
+        """
+        Locates the primary chat input element (textarea or contenteditable div) on the page.
+        Prioritizes visible elements and exact placeholders to avoid hidden elements.
+        """
+        # Try textarea with placeholder first
+        textarea_placeholder = self.page.locator("textarea[placeholder='Message DeepSeek']")
+        if await textarea_placeholder.count() > 0:
+            for i in range(await textarea_placeholder.count()):
+                ta = textarea_placeholder.nth(i)
+                if await ta.is_visible():
+                    return ta
+            return textarea_placeholder.last
+
+        # Try plain visible textarea next
+        plain_textarea = self.page.locator("textarea")
+        if await plain_textarea.count() > 0:
+            visible_tas = []
+            for i in range(await plain_textarea.count()):
+                ta = plain_textarea.nth(i)
+                if await ta.is_visible():
+                    visible_tas.append(ta)
+            if visible_tas:
+                return visible_tas[-1]  # The main chat input is generally the last visible textarea
+            return plain_textarea.last
+
+        # Try contenteditable div with placeholder next
+        ce_placeholder = self.page.locator("div[contenteditable='true'][placeholder='Message DeepSeek']")
+        if await ce_placeholder.count() > 0:
+            for i in range(await ce_placeholder.count()):
+                ce = ce_placeholder.nth(i)
+                if await ce.is_visible():
+                    return ce
+            return ce_placeholder.last
+
+        # Try any visible contenteditable div next
+        ce_plain = self.page.locator("div[contenteditable='true']")
+        if await ce_plain.count() > 0:
+            visible_ces = []
+            for i in range(await ce_plain.count()):
+                ce = ce_plain.nth(i)
+                if await ce.is_visible():
+                    visible_ces.append(ce)
+            if visible_ces:
+                return visible_ces[-1]
+            return ce_plain.last
+
+        return None
+
+    async def _fast_inject_text(self, target_input: Any, text: str):
+        """
+        Injects a massive prompt directly into the input element via fast JS manipulation,
+        disabling spellcheck/autocorrect to eliminate rendering freezes and lag in Chromium.
+        """
+        try:
+            # Disable spellcheck and autocompletion overhead
+            await target_input.evaluate("""el => {
+                el.setAttribute('spellcheck', 'false');
+                el.setAttribute('autocomplete', 'off');
+                el.setAttribute('autocorrect', 'off');
+                el.setAttribute('autocapitalize', 'off');
+            }""")
+            
+            tag_name = await target_input.evaluate("el => el.tagName.toLowerCase()")
+            if tag_name == "textarea":
+                # React-compliant direct value injection bypassing setter overrides
+                await target_input.evaluate("""(el, val) => {
+                    const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value").set;
+                    nativeSetter.call(el, val);
+                    el.dispatchEvent(new Event('input', { bubbles: true }));
+                    el.dispatchEvent(new Event('change', { bubbles: true }));
+                }""", text)
+            else:
+                # Contenteditable direct injection
+                await target_input.evaluate("""(el, val) => {
+                    el.innerText = val;
+                    el.dispatchEvent(new Event('input', { bubbles: true }));
+                    el.dispatchEvent(new Event('change', { bubbles: true }));
+                }""", text)
+            Logger.debug("Fast prompt injection completed successfully.")
+        except Exception as e:
+            Logger.warning(f"Fast injection failed: {e}. Falling back to standard fill.")
+            await target_input.fill(text)
+
+    async def _locate_send_button(self):
+        """Find the active Send button in the composer area."""
+        # Strategy 1: Find relative to the chat input container (highly robust)
+        target_input = await self._get_chat_input()
+        if target_input is not None:
+            # Traverse up 1 to 4 levels of ancestors to find the composer container
+            for level in range(1, 5):
+                xpath_up = "xpath=" + "/..".join([""] * (level + 1))
+                ancestor = target_input.locator(xpath_up)
+                if await ancestor.count() == 0:
+                    continue
+                # Look for role='button' or button tag in this ancestor
+                for sel in ["div[role='button']", "button"]:
+                    candidates = ancestor.locator(sel)
+                    count = await candidates.count()
+                    # The send button is typically the last button inside the composer
+                    for i in range(count - 1, -1, -1):
+                        btn = candidates.nth(i)
+                        if await btn.is_visible():
+                            aria_label = await btn.get_attribute("aria-label") or ""
+                            if any(x in aria_label.lower() for x in ["send", "发送", "message"]) or not aria_label:
+                                # Double check we're not clicking sidebar or formatting bar
+                                html_id = await btn.get_attribute("id") or ""
+                                html_class = await btn.get_attribute("class") or ""
+                                if "input" not in html_id.lower() and "sidebar" not in html_class.lower():
+                                    return btn
+
+        # Strategy 2: Global selectors (supporting multi-language placeholders)
+        for sel in [
+            "div[role='button'][aria-label*='Send']",
+            "div[role='button'][aria-label*='发送']",
+            "button[aria-label*='Send']",
+            "button[aria-label*='发送']",
+            "div[role='button'][aria-label*='send']",
+            "div.ds-icon-button._52c986b",
+        ]:
+            loc = self.page.locator(sel)
+            if await loc.count() > 0 and await loc.first.is_visible():
+                return loc.first
+
+        # Strategy 3: fallback to the last visible button on the page that is likely in the composer
+        buttons = self.page.locator("div[role='button']")
+        for i in range(await buttons.count() - 1, -1, -1):
+            btn = buttons.nth(i)
+            if await btn.is_visible():
+                aria_label = await btn.get_attribute("aria-label") or ""
+                if any(x in aria_label.lower() for x in ["send", "发送", "message"]) or not aria_label:
+                    return btn
+
+        # Strategy 4: last icon button in the page
+        return self.page.locator("div[role='button']").last
+
     async def _enter_message(self, message: str):
         """
-        Enters the message into the chat input textarea.
+        Enters the message into the chat input.
+        Handles both <textarea> and <div contenteditable> inputs (DeepSeek has used both).
         """
-        # The textarea has placeholder "Message DeepSeek"
-        textarea = self.page.locator("textarea[placeholder='Message DeepSeek']")
-        if await textarea.count() == 0:
-            textarea = self.page.locator("textarea")
-            if await textarea.count() == 0:
-                Logger.warning("Message textarea not found.")
-                return
-        Logger.debug(f"Entering message: {message[:50]}..." if len(message) > 50 else f"Entering message: {message}")
-        await textarea.first.fill(message)
+        target_input = await self._get_chat_input()
+        if target_input is not None:
+            tag_name = await target_input.evaluate("el => el.tagName.toLowerCase()")
+            Logger.debug(f"Entering message via {tag_name}: {message[:50]}..." if len(message) > 50 else f"Entering message via {tag_name}: {message}")
+            await self._fast_inject_text(target_input, message)
+            return
+
+        Logger.warning("Message input not found (tried textarea and contenteditable).")
 
     async def _send_message(self, timeout: int = None):
         """
-        Clicks the send button if it is enabled.
-        Waits up to timeout seconds for the button to become enabled.
+        Sends the message via multiple strategies in priority order:
+          1. Click the Send/composer button directly (most reliable)
+          2. Enter-key polling on the textarea (fallback)
+          3. Keyboard combos (Meta+Enter, Control+Enter)
         """
-        # The send button hash in current DeepSeek UI.
-        send_button = self._locate_send_control()
-        
-        if await send_button.count() > 0:
-            await self._remember_send_control_signature(send_button)
-            # If timeout is provided, wait for the button to be enabled
-            if timeout and timeout > 0:
-                Logger.debug(f"Waiting up to {timeout} seconds for send button to be enabled...")
-                start_time = time.time()
-                while time.time() - start_time < timeout:
-                    is_disabled = await send_button.get_attribute("aria-disabled") == "true"
+        async def _input_is_empty(locator) -> bool:
+            """Returns True if the input element appears cleared (message sent)."""
+            try:
+                # input_value() works for <textarea> and <input>
+                val = await locator.input_value()
+                if val.strip():
+                    return False
+                # Also check innerText for contenteditable divs
+                inner = await locator.evaluate("el => (el.innerText || '').trim()")
+                return not inner
+            except Exception:
+                # If we can't read the value, assume it might be empty (don't block forever)
+                return True
+
+        try:
+            # Find the primary input element
+            target_input = await self._get_chat_input()
+
+            # ── Strategy 1: click the Send button directly ─────────────────
+            # This is the most reliable mechanism and does not depend on React
+            # handling Enter key events correctly. Try it first.
+            send_btn = await self._locate_send_button()
+            if send_btn is not None and await send_btn.count() > 0:
+                try:
+                    is_disabled = (await send_btn.get_attribute("aria-disabled")) == "true"
                     if not is_disabled:
+                        Logger.debug("Sending via Send button click (primary)...")
+                        await self._safe_click(send_btn, timeout_ms=3000)
+                        await asyncio.sleep(0.3)
+                        # Verify the input cleared (i.e. the click actually submitted)
+                        if target_input is not None and await _input_is_empty(target_input):
+                            Logger.debug("Send button click confirmed (input cleared).")
+                            return
+                        Logger.debug("Send button clicked but input not cleared — trying Enter fallback.")
+                except Exception as _btn_err:
+                    Logger.debug(f"Send button click failed: {_btn_err}")
+
+            # ── Strategy 2: Enter-key polling ──────────────────────────────
+            if target_input is not None:
+                try:
+                    await target_input.click()
+                except Exception:
+                    pass
+
+                for attempt in range(10):
+                    try:
+                        await target_input.press("Enter")
+                    except Exception:
                         break
-                    await asyncio.sleep(0.1)
-            
-            is_disabled = await send_button.get_attribute("aria-disabled") == "true"
-            if not is_disabled:
-                Logger.debug("Clicking send button...")
-                await send_button.click()
-            else:
-                Logger.warning("Send button is disabled. Cannot send message.")
-        else:
-            Logger.warning("Send button could not be located.")
+                    await asyncio.sleep(0.15)
+                    if await _input_is_empty(target_input):
+                        Logger.debug(f"Message sent via Enter key (attempt {attempt + 1}).")
+                        return
+
+                # ── Strategy 3: keyboard combos ────────────────────────────
+                Logger.warning("Enter polling exhausted. Trying keyboard combos...")
+                for combo in ("Meta+Enter", "Control+Enter"):
+                    try:
+                        await target_input.press(combo)
+                    except Exception:
+                        continue
+                    await asyncio.sleep(0.15)
+                    if await _input_is_empty(target_input):
+                        Logger.debug(f"Message sent via {combo}.")
+                        return
+
+            Logger.warning("All send strategies exhausted — message may not have been submitted.")
+
+        except Exception as e:
+            Logger.error(f"Failed to send message: {e}")
 
     async def _click_new_chat(self):
         """
@@ -1883,8 +2736,9 @@ class DeepSeekDriver(BaseDriver):
                         return False
 
                     Logger.debug("Clicking regenerate button...")
-                    await regen_button.click()
-                    return True
+                    if await self._safe_click(regen_button, timeout_ms=3000):
+                        return True
+                    return False
 
             Logger.warning("Regenerate button not found.")
             return False

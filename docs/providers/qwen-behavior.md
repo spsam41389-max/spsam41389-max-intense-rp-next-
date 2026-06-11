@@ -60,7 +60,7 @@ When enabled, IntenseRP includes QwenLM's thinking *summaries* in the response, 
 
 QwenLM Web search can be toggled via IntenseRP.
 
-Qwen streams tool/search payloads into the same response stream. For stability, IntenseRP strips these tool payloads, so search results are **not sent** to the client.
+Qwen streams tool/search payloads into the same response stream. IntenseRP dynamically parses these search chunks and streams them in clean Markdown (inside the thinking block if Send Thinking is enabled, or as standard blockquotes if disabled) so they do not break client markdown parsers.
 
 :material-arrow-right: **Settings** -> **Provider Behavior** -> **QwenLM** -> **Enable Search**
 
@@ -213,3 +213,7 @@ All macros are stripped from the message before sending it to QwenLM.
 ## :material-arrow-left: Back to Providers
 
 [:material-arrow-left: Providers Overview](../providers.md)
+
+
+---
+

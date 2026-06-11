@@ -241,3 +241,7 @@ Depends on your active provider:
     - `Authorization: Bearer <your-key>`
 
     Re-check :material-arrow-right: **Settings** → **API Server** → **Security** → **Require API Keys** and the SillyTavern API Key field.
+
+
+---
+

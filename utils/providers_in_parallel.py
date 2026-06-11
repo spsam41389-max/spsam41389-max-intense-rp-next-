@@ -12,6 +12,7 @@ PARALLEL_PROVIDER_FIELD_BY_PROVIDER: dict[DriverProvider, str] = {
     DriverProvider.QWEN_LM: "parallel_enable_qwen",
     DriverProvider.PERPLEXITY: "parallel_enable_perplexity",
     DriverProvider.AI_STUDIO: "parallel_enable_aistudio",
+    DriverProvider.GROK: "parallel_enable_grok",
 }
 
 PARALLEL_PROVIDER_INSTANCE_FIELD_BY_PROVIDER: dict[DriverProvider, str] = {
@@ -21,6 +22,7 @@ PARALLEL_PROVIDER_INSTANCE_FIELD_BY_PROVIDER: dict[DriverProvider, str] = {
     DriverProvider.QWEN_LM: "parallel_instances_qwen",
     DriverProvider.PERPLEXITY: "parallel_instances_perplexity",
     DriverProvider.AI_STUDIO: "parallel_instances_aistudio",
+    DriverProvider.GROK: "parallel_instances_grok",
 }
 
 MAX_FULL_PARALLEL_PROVIDER_INSTANCES = 32
@@ -69,8 +71,20 @@ def get_parallel_selected_providers(config_manager: Any) -> list[DriverProvider]
     current_provider = get_current_provider(config_manager)
     selected: list[DriverProvider] = [current_provider]
 
+    # Automatically include providers configured for Agent 1, Agent 2, and Agent 3
+    for idx in (1, 2, 3):
+        try:
+            p_str = config_manager.get_setting("experimental", f"agent{idx}_provider")
+            provider = DriverProvider.from_setting(p_str) if p_str else None
+        except Exception:
+            provider = None
+
+        if provider and provider not in selected:
+            selected.append(provider)
+
+    # Legacy checkbox fallbacks
     for provider in DriverProvider:
-        if provider == current_provider:
+        if provider in selected:
             continue
 
         field_key = PARALLEL_PROVIDER_FIELD_BY_PROVIDER.get(provider)

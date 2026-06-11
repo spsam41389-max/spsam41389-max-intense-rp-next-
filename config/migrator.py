@@ -68,7 +68,8 @@ class SettingsMigrator:
         providers_credentials = settings.get("providers_credentials")
         if isinstance(providers_credentials, dict):
             raw_provider = providers_credentials.get("provider")
-            providers_credentials["provider"] = DriverProvider.from_setting(raw_provider).value
+            prov = DriverProvider.from_setting(raw_provider)
+            providers_credentials["provider"] = prov.value if prov else DriverProvider.DEEPSEEK.value
 
         # Migration: removed GLM model labels -> current supported labels
         migrate_glm_behavior_settings(settings.get("glm_behavior"))

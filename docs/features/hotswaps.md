@@ -99,3 +99,7 @@ Uses the same small icon button as **Discrete**, but it stays visible even when 
 ## :material-arrow-left: Back to Features
 
 [:material-arrow-left: Features Overview](../features.md)
+
+
+---
+

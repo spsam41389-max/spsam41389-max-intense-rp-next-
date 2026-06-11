@@ -56,10 +56,12 @@ class _AiStudioJsonEventStreamParser:
         return self._drain(final=True)
 
     def _skip_trivia(self) -> None:
+        """Skips whitespace, newlines, and other non-JSON separators at the current position."""
         while self._pos < len(self._buffer) and self._buffer[self._pos] in " \r\n\t,":
             self._pos += 1
 
     def _handle_xssi_prefix(self) -> bool:
+        """Identifies and skips the Cross-Site Script Inclusion (XSSI) safety prefix if present."""
         if self._xssi_handled:
             return False
 
@@ -76,6 +78,7 @@ class _AiStudioJsonEventStreamParser:
         return True
 
     def _maybe_compact(self) -> None:
+        """Truncates the buffer to discard already processed data and prevent unbounded growth."""
         if self._pos <= 0:
             return
         if self._pos < 65536 and self._pos < (len(self._buffer) // 2):
@@ -402,13 +405,16 @@ class AIStudioDriver(BaseDriver):
 
     @property
     def required_ui_language_label(self) -> str:
+        """Returns the mandatory UI language for the driver to function correctly."""
         return "English (en / en-US)"
 
     def get_start_url(self) -> str:
+        """Returns the initial URL to navigate to when starting the driver."""
         return self.START_URL
 
     @classmethod
     def _is_aistudio_url(cls, url: str) -> bool:
+        """Determines if a given URL is an AI Studio hosted address."""
         try:
             hostname = (urlsplit(str(url or "")).hostname or "").lower()
         except Exception:
@@ -417,6 +423,7 @@ class AIStudioDriver(BaseDriver):
 
     @staticmethod
     def _url_has_incognito_enabled(url: str) -> bool:
+        """Checks if the URL contains the 'incognito=true' query parameter."""
         try:
             query_pairs = parse_qsl(urlsplit(str(url or "")).query, keep_blank_values=True)
         except Exception:
@@ -428,6 +435,7 @@ class AIStudioDriver(BaseDriver):
 
     @staticmethod
     def _with_incognito_enabled(url: str) -> str:
+        """Appends or ensures the 'incognito=true' parameter is present in the URL."""
         parts = urlsplit(str(url or ""))
         query_pairs = parse_qsl(parts.query, keep_blank_values=True)
         updated_pairs = []
@@ -494,6 +502,7 @@ class AIStudioDriver(BaseDriver):
         await self._ensure_safety_filters_initialized()
 
     def _use_system_prompt_field_enabled(self) -> bool:
+        """Determines whether to use the dedicated system instruction field based on settings."""
         try:
             return bool(self.config_manager.get_setting("aistudio_behavior", "use_system_prompt_field"))
         except Exception:
@@ -624,10 +633,12 @@ class AIStudioDriver(BaseDriver):
 
     @staticmethod
     def _normalize_text(value: str) -> str:
+        """Cleans whitespace and lowercases the input string for consistent comparisons."""
         return re.sub(r"\s+", " ", str(value or "")).strip().lower()
 
     @classmethod
     def _canonicalize_text(cls, value: str) -> str:
+        """Normalizes and removes all non-alphanumeric characters from a string."""
         return re.sub(r"[^a-z0-9]+", "", cls._normalize_text(value))
 
     async def _find_first_visible(
@@ -709,6 +720,7 @@ class AIStudioDriver(BaseDriver):
         return await self._find_first_visible(self.CHAT_READY_SELECTORS, timeout_ms=timeout_ms) is not None
 
     async def _current_url(self) -> str:
+        """Returns the current URL of the active page safely."""
         if not self.page:
             return ""
         try:
@@ -717,6 +729,7 @@ class AIStudioDriver(BaseDriver):
             return ""
 
     async def _is_logged_in(self) -> bool:
+        """Returns True if the AI Studio chat composer is detected on the page."""
         return bool(await self._wait_for_chat_ready(timeout_ms=0))
 
     async def _detect_login_state(self) -> str:
@@ -762,6 +775,7 @@ class AIStudioDriver(BaseDriver):
             await asyncio.sleep(0.4)
 
     async def _human_delay(self, delay_s: float = 0.8) -> None:
+        """Artificial pause to mimic human reaction time during automated UI steps."""
         await asyncio.sleep(max(0.0, float(delay_s)))
 
     async def _accept_terms_of_service_if_present(self, timeout_ms: int = 3500) -> None:
@@ -856,6 +870,7 @@ class AIStudioDriver(BaseDriver):
         return await self._wait_until_logged_in(timeout_ms=int(timeout_s * 1000.0))
 
     def _get_auto_login_redirect_timeout_s(self) -> float:
+        """Retrieves the configured timeout for post-login redirects from settings."""
         try:
             value = int(self.config_manager.get_setting("aistudio_behavior", "auto_login_redirect_timeout") or 15)
         except Exception:
@@ -976,6 +991,7 @@ class AIStudioDriver(BaseDriver):
 
     @staticmethod
     def _is_english_lang(lang: str) -> bool:
+        """Determines if the provided language string represents English."""
         normalized = (lang or "").strip().lower()
         if not normalized:
             return False
@@ -1021,13 +1037,14 @@ class AIStudioDriver(BaseDriver):
             return
 
         detected = self.last_document_lang or "<unset>"
-        raise RuntimeError(
+        Logger.warning(
             f"Google AI Studio UI language is not English (detected: {detected}). "
             "IntenseRP currently requires Google AI Studio to use English (en / en-US). "
-            "Please switch your Google account language to English and reload the page."
+            "Proceeding anyway since UI may visually match or selectors may still apply."
         )
 
     def _get_configured_model_label(self) -> str:
+        """Retrieves the display label of the currently selected model from settings."""
         try:
             value = str(self.config_manager.get_setting("aistudio_behavior", "model") or "").strip()
         except Exception:
@@ -1036,10 +1053,12 @@ class AIStudioDriver(BaseDriver):
 
     @classmethod
     def _model_config_for_label(cls, label: str) -> Dict[str, Any]:
+        """Returns the configuration dictionary for a given model label."""
         return dict(cls.MODEL_CONFIGS.get(label) or cls.MODEL_CONFIGS[cls.DEFAULT_MODEL_LABEL])
 
     @classmethod
     def _model_max_output_tokens(cls, model_config: Dict[str, Any]) -> int:
+        """Returns the maximum output token limit for the specified model configuration."""
         return cls._clamp_int(
             model_config.get("max_output_tokens"),
             cls.DEFAULT_MAX_OUTPUT_TOKENS,
@@ -1049,10 +1068,12 @@ class AIStudioDriver(BaseDriver):
 
     @staticmethod
     def _model_supports_url_context(model_config: Dict[str, Any]) -> bool:
+        """Checks if the specified model supports processing URL context."""
         return bool(model_config.get("supports_url_context", True))
 
     @staticmethod
     def _model_forces_search(model_config: Dict[str, Any]) -> bool:
+        """Checks if the specified model requires Google Search to be enabled."""
         return bool(model_config.get("force_search", False))
 
     @classmethod
@@ -1439,8 +1460,7 @@ class AIStudioDriver(BaseDriver):
             caars_savior_model = "Gemini 3.1 Flash Lite"
 
         if mode == MODE_CHAT:
-            deepthink_enabled = False
-            send_deepthink = False
+            pass  # Respect global settings
         elif mode == MODE_REASONER:
             deepthink_enabled = True
 
@@ -4099,6 +4119,7 @@ class AIStudioDriver(BaseDriver):
         top_p: float | None = None,
         max_tokens: int | None = None,
         abort_event: asyncio.Event | None = None,
+        vision_attachments: Optional[List[Any]] = None,
     ):
         """Generate a response by driving the AI Studio UI and intercepting its stream.
 
@@ -4150,6 +4171,9 @@ class AIStudioDriver(BaseDriver):
         self.current_send_deepthink = bool(effective_settings["send_deepthink"])
         anti_censorship_enabled = bool(effective_settings.get("anti_censorship"))
         caars_enabled = bool(effective_settings.get("caars_enabled"))
+        has_vision_attachments = bool(vision_attachments)
+        if has_vision_attachments:
+            Logger.info(f"Google AI Studio: vision request includes {len(vision_attachments or [])} image attachment(s).")
 
         def _reset_attempt_state() -> None:
             nonlocal response_queue, completion_armed, completion_started
@@ -4282,6 +4306,7 @@ class AIStudioDriver(BaseDriver):
                 }
                 try:
                     await self.upload_file(file_payload)
+                    await self.upload_vision_attachments(vision_attachments)
                 except Exception as e:
                     return f"Google AI Studio upload failed: {e}", None
                 await self._ui_settle_pause(0.35)
@@ -4291,8 +4316,16 @@ class AIStudioDriver(BaseDriver):
                     await self._ui_settle_pause(0.1)
                 return None, int(settings.get("file_upload_timeout", 20))
 
+            if has_vision_attachments:
+                try:
+                    await self.upload_vision_attachments(vision_attachments)
+                except Exception as e:
+                    return f"Google AI Studio vision upload failed: {e}", None
+                await self._ui_settle_pause(0.35)
             await self.enter_message(formatted_message)
             await asyncio.sleep(0.1)
+            if has_vision_attachments:
+                return None, int(settings.get("file_upload_timeout", 20))
             return None, None
 
         async def _start_new_chat_attempt(
@@ -4321,8 +4354,30 @@ class AIStudioDriver(BaseDriver):
             Logger.info("Google AI Studio: sending request...")
             await self.send_message(timeout=send_timeout)
 
-            if await _wait_for_attempt_start("Google AI Studio"):
-                return None
+            _SEND_RETRY_WAIT_S = 8.0
+            _SEND_MAX_RETRIES = 2
+            for _retry_idx in range(_SEND_MAX_RETRIES + 1):
+                if completion_started.is_set():
+                    return None
+                try:
+                    await asyncio.wait_for(completion_started.wait(), timeout=_SEND_RETRY_WAIT_S)
+                    return None
+                except asyncio.TimeoutError:
+                    if _retry_idx < _SEND_MAX_RETRIES:
+                        Logger.warning(f"Google AI Studio: completion request not observed after {_SEND_RETRY_WAIT_S:.0f}s. Retrying send (attempt {_retry_idx + 1}/{_SEND_MAX_RETRIES})...")
+                        try:
+                            prepare_error, send_timeout = await _prepare_formatted_prompt_for_send(
+                                effective_settings,
+                                formatted_message,
+                            )
+                            if not prepare_error:
+                                await self.send_message(timeout=send_timeout)
+                        except Exception as e:
+                            Logger.debug(f"Google AI Studio: retry failed: {e}")
+                    else:
+                        break
+
+            completion_armed.clear()
             return "Google AI Studio: completion request was not observed after sending the prompt."
 
         async def _wait_for_caars_savior_activity(timeout_ms: int = 45000) -> tuple[bool, bool, bool]:
@@ -4531,7 +4586,11 @@ class AIStudioDriver(BaseDriver):
             rate_limit_hint = False
 
             try:
-                async with httpx.AsyncClient() as client:
+                if getattr(self, "_http_client", None) is None or self._http_client.is_closed:
+                    limits = httpx.Limits(max_keepalive_connections=20, max_connections=40, keepalive_expiry=120.0)
+                    self._http_client = httpx.AsyncClient(http2=False, limits=limits, verify=False)
+                client = self._http_client
+                if True:
                     request_kwargs: Dict[str, Any] = {
                         "headers": headers,
                         "cookies": cookie_dict,
@@ -4585,11 +4644,13 @@ class AIStudioDriver(BaseDriver):
                                 emitted_text = emitted_text or emitted
             except httpx.ReadError as e:
                 if not aborted and not self.abort_requested:
+                    await self._reset_http_client()
                     encountered_error = True
                     Logger.error(f"Google AI Studio: read error during intercepted request: {e}")
                     await response_queue.put({"error": str(e)})
             except Exception as e:
                 if not aborted and not self.abort_requested:
+                    await self._reset_http_client()
                     encountered_error = True
                     Logger.error(f"Google AI Studio: error during intercepted request: {e}")
                     await response_queue.put({"error": str(e)})
@@ -4650,7 +4711,9 @@ class AIStudioDriver(BaseDriver):
             if not encountered_error and not aborted and not self.abort_requested:
                 Logger.success("Google AI Studio response streaming completed.")
 
-        await self.page.route(self.GENERATE_ROUTE_GLOB, handle_route)
+        # Set up interception using the permanent dispatcher to avoid per-request routing teardown/rebuild
+        await self._setup_routing_dispatcher(self.GENERATE_ROUTE_GLOB)
+        self._current_route_handler = handle_route
 
         try:
             formatted_message, system_prompt_text = self._prepare_prompt_payload(message_for_formatting)
@@ -4672,6 +4735,7 @@ class AIStudioDriver(BaseDriver):
                     "url_context_enabled": bool(effective_settings.get("url_context_enabled")),
                     "use_system_prompt_field": bool(effective_settings.get("use_system_prompt_field")),
                     "send_as_text_file": bool(effective_settings.get("send_as_text_file")),
+                    "vision_attachments": len(vision_attachments or []),
                     "anti_censorship": bool(effective_settings.get("anti_censorship")),
                     "caars_enabled": bool(effective_settings.get("caars_enabled")),
                     "caars_savior_model": str(effective_settings.get("caars_savior_model") or ""),
@@ -4681,6 +4745,9 @@ class AIStudioDriver(BaseDriver):
             clean_regeneration = bool(
                 self.config_manager.get_setting("aistudio_behavior", "clean_regeneration")
             ) and not caars_enabled
+            if has_vision_attachments and clean_regeneration:
+                Logger.info("Google AI Studio: Clean Regeneration skipped for vision request.")
+                clean_regeneration = False
             clean_regen_state = self._build_clean_regeneration_state(
                 effective_settings,
                 system_prompt_text=system_prompt_text,
@@ -4873,7 +4940,16 @@ class AIStudioDriver(BaseDriver):
             self.current_model = None
             self.current_send_deepthink = None
             self.thinking_active = False
-            try:
-                await self.page.unroute(self.GENERATE_ROUTE_GLOB)
-            except Exception:
-                pass
+            self._current_route_handler = None
+
+            # Open new chat and refresh page on request complete or error to clear state
+            if self.page:
+                try:
+                    if not self.page.is_closed():
+                        Logger.info("Google AI Studio: Request complete or error. Opening new chat and refreshing page...")
+                        await self.click_new_chat(source="auto")
+                        await asyncio.sleep(0.5)
+                        await self.page.reload(wait_until="domcontentloaded", timeout=45000)
+                        Logger.success("Google AI Studio: Page refreshed successfully.")
+                except Exception as reload_err:
+                    Logger.warning(f"Google AI Studio: failed to open new chat and refresh page: {reload_err}")

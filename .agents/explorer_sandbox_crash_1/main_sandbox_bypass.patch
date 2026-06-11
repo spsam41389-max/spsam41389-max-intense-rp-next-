@@ -1,0 +1,16 @@
+diff --git a/main.py b/main.py
+index a123456..b7890cd 100644
+--- a/main.py
++++ b/main.py
+@@ -4785,5 +4785,11 @@
+     if clear_flags:
+         sys.exit(0 if _clear_app_flags() else 1)
+ 
++    # Bypass Chromium Mach port sandbox bootstrap restrictions on macOS
++    if sys.platform == "darwin":
++        os.environ["QTWEBENGINE_DISABLE_SANDBOX"] = "1"
++        if "--no-sandbox" not in sys.argv:
++            sys.argv.append("--no-sandbox")
++
+     app = QApplication(sys.argv)
+     if debug_widget_shows:

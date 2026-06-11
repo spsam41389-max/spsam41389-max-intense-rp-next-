@@ -76,3 +76,11 @@ Most of the support resources are still being built. Meanwhile, you can:
 [Join Discord](https://discord.gg/4Gvjk2RdsK){ .md-button }
 [Report a Bug](https://github.com/LyubomirT/intense-rp-next/issues){ .md-button }
 [Support the Project](hands/support.md){ .md-button }
+
+
+---
+
+
+
+---
+

@@ -66,6 +66,11 @@ LEGACY_MODE_BY_PROVIDER: Dict[DriverProvider, Dict[str, str]] = {
         "aistudio-chat": MODE_CHAT,
         "aistudio-reasoner": MODE_REASONER,
     },
+    DriverProvider.GROK: {
+        "grok-auto": MODE_AUTO,
+        "grok-chat": MODE_CHAT,
+        "grok-reasoner": MODE_REASONER,
+    },
 }
 
 LEGACY_MODEL_IDS_BY_PROVIDER: Dict[DriverProvider, tuple[str, ...]] = {
@@ -78,6 +83,7 @@ LEGACY_MODEL_PREFIX_BY_PROVIDER: Dict[DriverProvider, str] = {
     DriverProvider.GLM_CHAT: "glm",
     DriverProvider.MOONSHOT: "moonshot",
     DriverProvider.QWEN_LM: "qwen",
+    DriverProvider.GROK: "grok",
     DriverProvider.PERPLEXITY: "perplexity",
     DriverProvider.AI_STUDIO: "aistudio",
 }
@@ -89,6 +95,7 @@ OWNED_BY_PROVIDER: Dict[DriverProvider, str] = {
     DriverProvider.QWEN_LM: "qwen",
     DriverProvider.PERPLEXITY: "perplexity",
     DriverProvider.AI_STUDIO: "aistudio",
+    DriverProvider.GROK: "grok",
 }
 
 AISTUDIO_MODEL_OVERRIDE_SUFFIX_RE = re.compile(r"-(minimal|low|medium|high|r[0-4])$")

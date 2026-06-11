@@ -518,6 +518,7 @@ class CredentialManagerDialog(QDialog):
             _ProviderEntry(label="QwenLM", provider=DriverProvider.QWEN_LM),
             _ProviderEntry(label="Perplexity", provider=DriverProvider.PERPLEXITY),
             _ProviderEntry(label="AI Studio", provider=DriverProvider.AI_STUDIO),
+            _ProviderEntry(label="Grok", provider=DriverProvider.GROK),
         ]
 
         provider_icon_map: Dict[DriverProvider, str] = {
@@ -527,6 +528,7 @@ class CredentialManagerDialog(QDialog):
             DriverProvider.QWEN_LM: "providers/qwen.svg",
             DriverProvider.PERPLEXITY: "providers/perplexity.svg",
             DriverProvider.AI_STUDIO: "providers/aistudio.svg",
+            DriverProvider.GROK: "providers/grok.svg",
         }
 
         initial_provider = DriverProvider.from_setting(

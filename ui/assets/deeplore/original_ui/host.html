@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>DeepLore Dashboard</title>
+    <meta charset="utf-8">
+    <link rel="stylesheet" href="style.css">
+    <!-- Include Font Awesome for icons if DeepLore uses them -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <!-- Include basic SillyTavern global styles mock -->
+    <style>
+        body {
+            background-color: #1a1a1a;
+            color: #eee;
+            font-family: Arial, Helvetica, sans-serif;
+            margin: 0;
+            padding: 0;
+            overflow: hidden;
+        }
+        /* ST has a #chat and #form_sheld which DeepLore references */
+        #chat { display: none; }
+        #form_sheld { position: absolute; bottom: 0; left: 0; right: 0; height: 50px; background: #222; }
+        /* The container for the DeepLore UI */
+        #extensions_settings { padding: 20px; overflow-y: auto; height: 100vh; box-sizing: border-box; }
+        .inline-drawer { width: 100%; height: 100vh; position: relative; }
+    </style>
+    
+    <script src="https://d3js.org/d3.v7.min.js"></script>
+    <script src="https://code.jquery.com/jquery-3.6.0.min.js"></script>
+    <script src="qrc:///qtwebchannel/qwebchannel.js"></script>
+    
+    <script type="importmap">
+        {
+            "imports": {
+                "../../../../script.js": "./mock.js",
+                "../../../events.js": "./mock.js",
+                "../../../extensions.js": "./mock.js",
+                "../../../openai.js": "./mock.js"
+            }
+        }
+    </script>
+</head>
+<body>
+    <div id="chat"></div>
+    <div id="extensions_settings">
+        <!-- Settings UI will append here -->
+        <div id="deeplore_settings_container"></div>
+    </div>
+    <div id="form_sheld"></div>
+
+    <script type="module">
+        import './index.js';
+        import { eventSource, event_types, extension_prompts } from './mock.js';
+        import { loadSettingsUI } from './src/ui/settings-ui.js';
+        import { createDrawerPanel } from './src/drawer/drawer.js';
+
+        // Wait a tick for module initialization
+        setTimeout(async () => {
+            // Signal ST readiness
+            eventSource.emit(event_types.APP_READY);
+
+            // Mount settings UI manually (ST normally does this via extensions menu)
+            const settingsContainer = $('#deeplore_settings_container');
+            const settingsHtml = await (await fetch('./settings-popup.html')).text();
+            settingsContainer.html(settingsHtml);
+            loadSettingsUI();
+            
+            // Mount the Drawer (Graph view)
+            createDrawerPanel();
+        }, 100);
+
+        // Setup Python communication channel
+        if (typeof qt !== 'undefined' && qt.webChannelTransport) {
+            new QWebChannel(qt.webChannelTransport, function (channel) {
+                window.backend = channel.objects.backend;
+                console.log("[Host] Connected to Python Backend.");
+                
+                // Allow Python to trigger processing
+                window.processChatRequest = async function(messagesJson) {
+                    try {
+                        console.log("[Host] Received chat request from Python.");
+                        const messages = JSON.parse(messagesJson);
+                        
+                        // We must pass a mock abort controller
+                        const abortController = () => false;
+                        
+                        // Call the pipeline exposed by index.js
+                        if (window.deepLoreEnhanced_onGenerate) {
+                            await window.deepLoreEnhanced_onGenerate(messages, 0, abortController, 'normal');
+                            
+                            // Once pipeline finishes, the results are saved in `extension_prompts`.
+                            // Send the injected prompts back to Python.
+                            const injectedPrompts = Object.values(extension_prompts).map(p => p.text);
+                            window.backend.receiveInjectionResult(JSON.stringify(injectedPrompts));
+                        } else {
+                            console.error("deepLoreEnhanced_onGenerate not found!");
+                            window.backend.receiveInjectionResult(JSON.stringify([]));
+                        }
+                    } catch (err) {
+                        console.error("[Host] Error in processChatRequest:", err);
+                        window.backend.receiveInjectionResult(JSON.stringify([]));
+                    }
+                };
+            });
+        }
+    </script>
+</body>
+</html>
